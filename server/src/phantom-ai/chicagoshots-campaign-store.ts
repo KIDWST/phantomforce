@@ -36,7 +36,7 @@ const moduleDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(moduleDir, "../../..");
 const defaultPath = resolve(repoRoot, "server/.local/chicagoshots-campaigns/campaigns.json");
 const INTERNAL_STATUSES = new Set<ChicagoShotsCampaignDeliverableStatus>(["planned", "in_progress", "ready_for_review"]);
-const CAMPAIGN_TEMPLATES = new Set(["wedding", "conference", "podcast", "sports", "brand", "custom"]);
+const CAMPAIGN_TEMPLATES = new Set(["wedding", "conference", "podcast", "sports", "brand", "outreach", "custom"]);
 let lock: Promise<unknown> = Promise.resolve();
 
 function storePath(override?: string) {
@@ -59,6 +59,7 @@ function templateDefinition(template: string) {
     conference: { serviceLine: "Conference + expert media", channels: ["LinkedIn", "YouTube", "Instagram", "Podcast"], deliverables: ["Speaker + session capture map", "Conference recap film", "Expert clip series", "Sponsor asset package", "60–90 day authority calendar", "Performance + inquiry report"] },
     podcast: { serviceLine: "Podcast + expert series", channels: ["Podcast", "YouTube", "Instagram", "LinkedIn"], deliverables: ["Episode production brief", "Master episode", "Short-form clip batch", "Thumbnail system", "Release calendar", "Monthly growth report"] },
     sports: { serviceLine: "Sports + athletes", channels: ["Instagram", "TikTok", "YouTube", "Website"], deliverables: ["Game-day capture plan", "Game or season recap", "Athlete feature set", "Vertical highlight batch", "Sponsor asset package", "Performance + inquiry report"] },
+    outreach: { serviceLine: "Athletics buyer outreach", channels: ["Email"], deliverables: ["Verify school athletics contacts", "Share sports portfolio", "Record buyer responses", "Confirm recurring need and buying path", "Track qualified inquiries"] },
     brand: { serviceLine: "Brand + business content", channels: ["LinkedIn", "Instagram", "YouTube", "Website"], deliverables: ["Audience + outcome brief", "Hero brand film", "Social cutdown batch", "Thumbnail + still set", "Release calendar", "Performance + inquiry report"] },
     custom: { serviceLine: "Custom media campaign", channels: ["Instagram", "YouTube", "Website"], deliverables: ["Campaign brief", "Capture plan", "Master edit", "Social cutdown batch", "Approval package", "Outcome report"] },
   };

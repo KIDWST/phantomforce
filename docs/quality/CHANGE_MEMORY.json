@@ -7349,6 +7349,34 @@
           "description": "The owner must click the repair, and uncertain writes retry the original request."
         }
       ]
+    },
+    {
+      "id": "chicagoshots-direct-athletics-outreach",
+      "status": "active",
+      "title": "ChicagoShots athletics outreach stays direct, portfolio-first, and tracked",
+      "ownerDecision": "Keep school outreach blunt: show ChicagoShots work, use one direct coverage check, and ask whether they need it. Do not prescribe deliverables or promise work. Save an athletics buyer-outreach campaign with exact campaign attribution, and do not offer social publishing controls for email plans.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/crm/crm-growth-automation.ts",
+          "pattern": "Your contact was listed publicly\\.[\\s\\S]*Need game photo or video coverage\\? Check us out\\.",
+          "description": "School outreach retains public-source transparency and one direct coverage check."
+        },
+        {
+          "file": "server/src/phantom-ai/chicagoshots-studio.ts",
+          "pattern": "ChicagoShots sports work: https://chicagoshots\\.com/sports/[\\s\\S]*Need game photo or video coverage\\? Check us out\\.",
+          "description": "ChicagoShots follow-ups lead with the real portfolio and avoid open-ended question lists."
+        },
+        {
+          "file": "server/src/phantom-ai/chicagoshots-campaign-store.ts",
+          "pattern": "outreach:[\\s\\S]*Athletics buyer outreach[\\s\\S]*channels: \\[\"Email\"\\]",
+          "description": "Athletics prospecting uses its own email-only saved campaign workflow."
+        },
+        {
+          "file": "app/js/chicagoshots-studio.js",
+          "pattern": "campaign\\.serviceLine === \"Sports \\+ athletes\" \\|\\| campaign\\.serviceLine === \"Athletics buyer outreach\"[\\s\\S]*isBuyerOutreach \\? '' :",
+          "description": "Outreach links to the sports portfolio while email-only campaign cards omit social publishing."
+        }
+      ]
     }
   ]
 }

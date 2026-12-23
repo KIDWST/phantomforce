@@ -29,8 +29,8 @@ const drafts = buildChicagoShotsReplyDrafts(sampleFollowUps, 3);
 assert.equal(drafts.length, 3, "The studio should prepare a bounded reply draft queue.");
 assert.ok(drafts.every((draft) => draft.status === "approval_required" && draft.external_send === false));
 assert.ok(drafts.every((draft) => draft.body.includes("ChicagoShots") && draft.body.includes("Jordan West")));
-assert.ok(drafts.every((draft) => draft.body.includes("https://chicagoshots.com/sports/") && draft.body.includes("What does your program need")),
-  "Outreach drafts should show the existing sports portfolio, then ask the buyer about their needs.");
+assert.ok(drafts.every((draft) => draft.body.includes("https://chicagoshots.com/sports/") && draft.body.includes("Need game photo or video coverage? Check us out.")),
+  "Outreach drafts should show the sports portfolio and use one direct coverage check.");
 assert.ok(drafts.every((draft) => !/\b(?:we|I) (?:can|will|handle|provide)\b|deliverables|coverage option|map out the right coverage/iu.test(draft.body)),
   "Outreach drafts must not prescribe deliverables or promise work.");
 
@@ -91,14 +91,31 @@ try {
   assert.ok(sportsCampaign.attributionTag.startsWith("cs-fall-athlete-recruitment-engine-"));
   assert.match(sportsCampaign.attributionTag, /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u,
     "Generated campaign tags fit the live ChicagoShots website analytics token format.");
+  assert.ok(sportsCampaign.channels.includes("TikTok"));
+  const outreachCampaign = await createChicagoShotsCampaign({
+    name: "2027 school athletics outreach",
+    template: "outreach",
+    targetOutcome: "Find school programs with a recurring need for sports media coverage.",
+    attributionTag: "cs-athletics-outreach-2027",
+    actor: "test-operator",
+    root: campaignFile,
+  });
+  assert.equal(outreachCampaign.serviceLine, "Athletics buyer outreach");
+  assert.deepEqual(outreachCampaign.channels, ["Email"]);
+  assert.deepEqual(outreachCampaign.deliverables.map(row => row.name), [
+    "Verify school athletics contacts",
+    "Share sports portfolio",
+    "Record buyer responses",
+    "Confirm recurring need and buying path",
+    "Track qualified inquiries",
+  ]);
   const longNameCampaign = await createChicagoShotsCampaign({
     name: "A".repeat(120), template: "custom", targetOutcome: "Keep generated tracking links within the site limit.",
     actor: "test-operator", root: campaignFile,
   });
   assert.match(longNameCampaign.attributionTag, /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u,
     "Long names generate a website-trackable campaign tag without truncating a user-provided tag.");
-  assert.ok(sportsCampaign.channels.includes("TikTok"));
-  assert.equal((await listChicagoShotsCampaigns(campaignFile)).length, 5, "Reusable campaigns persist beside the seeded engines.");
+  assert.equal((await listChicagoShotsCampaigns(campaignFile)).length, 6, "Reusable production and buyer-outreach plans persist beside the seeded engines.");
   const linkedCampaign = await createChicagoShotsCampaign({
     name: "Fox Valley winter basketball introduction",
     template: "sports",
@@ -141,7 +158,7 @@ try {
     }),
     /180 characters or less/u,
   );
-  assert.equal((await listChicagoShotsCampaigns(campaignFile)).length, 6, "An exact-link campaign is persisted once beside existing engines.");
+  assert.equal((await listChicagoShotsCampaigns(campaignFile)).length, 7, "An exact-link campaign is persisted once beside existing engines.");
   await assert.rejects(
     () => updateChicagoShotsCampaignDeliverable({
       campaignId: "wedding-2026-09-26",

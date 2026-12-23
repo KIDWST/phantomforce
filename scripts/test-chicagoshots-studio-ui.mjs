@@ -187,8 +187,8 @@ assert.equal(chicagoShotsMetricoolPostSnapshot({ ...youtubePost, publication: { 
 assert.match(css, /\.cs-metricool-live[\s\S]*#ee3348/u);
 assert.match(studio, /openTab\.v1", "publish"/u);
 assert.match(studio, /copyCampaignLink[\s\S]*buildChicagoShotsCampaignLink[\s\S]*data-cs-copy-campaign/u);
-assert.match(studio, /campaign\.serviceLine === "Sports \+ athletes" \? "sports" : "home"/u,
-  "Saved sports plans link to the sports portfolio while other plans keep the homepage destination.");
+assert.match(studio, /campaign\.serviceLine === "Sports \+ athletes" \|\| campaign\.serviceLine === "Athletics buyer outreach" \? "sports" : "home"/u,
+  "Saved sports and athletics outreach plans link to the sports portfolio while other plans keep the homepage destination.");
 assert.match(studio, /data-cs-link-source[\s\S]*Copy tracked link/u);
 assert.match(studio, /Save campaign to create a tracked link/u);
 assert.match(css, /\.cs-attribution-row select/u);
@@ -203,8 +203,11 @@ assert.match(main, /function openChicagoShotsAccounting\(section\)[\s\S]*?select
 assert.doesNotMatch(studio, /popup\.opener = null|social-oauth\/start/u, "Studio must route to the one authenticated Social account flow.");
 assert.match(studio, /content\/assets\/\$\{encodeURIComponent\(id\)\}\/thumbnail/u);
 assert.match(studio, /local-assets\/refresh[\s\S]*Rescan camera folder/u);
-assert.match(studio, /PRODUCTION CAMPAIGNS[\s\S]*Production plans & deliverables/u);
-assert.match(studio, /data-cs-new-campaign[\s\S]*Campaign blueprint[\s\S]*Sports \+ athletes/u);
+assert.match(studio, /class="cs-eyebrow">CAMPAIGNS[\s\S]*Plans & outcomes/u);
+assert.match(studio, /data-cs-new-campaign[\s\S]*Campaign blueprint[\s\S]*Sports \+ athletes[\s\S]*Athletics buyer outreach/u);
+assert.match(studio, /const isBuyerOutreach = campaign\.serviceLine === "Athletics buyer outreach"/u);
+assert.match(studio, /isBuyerOutreach \? '' : `<button type="button" data-cs-publish-campaign/u,
+  "Email outreach plans do not offer social publishing actions.");
 assert.match(studio, /data-cs-campaign-form[\s\S]*name="attribution_tag"[\s\S]*exact utm_campaign value[\s\S]*Create campaign engine/u);
 assert.match(studio, /name="attribution_tag" maxlength="80" pattern="\[A-Za-z0-9\]\[A-Za-z0-9_-\]\{0,79\}"/u);
 assert.match(outcomes, /data-cs-use-campaign-tag[\s\S]*Create a campaign with this tag/u);

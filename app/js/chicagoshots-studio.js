@@ -1,4 +1,4 @@
-import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261223-432";
+import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261223-433";
 import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261221-430";
 import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261221-430";
 import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261222-431";
@@ -14,7 +14,7 @@ import { createInstagramClient } from "./instagram-client.js?v=phantom-live-2026
 import { metricoolVideoValue } from "./metricool-video-library.js?v=phantom-live-20261221-430";
 import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261221-430";
 import { readChicagoShotsMetricoolPerformance } from "./chicagoshots-metricool-performance.js?v=phantom-live-20261221-430";
-import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261223-432";
+import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261223-433";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -228,7 +228,7 @@ async function copyCampaignLink(campaignId, name, channel) {
     return;
   }
   const selectedChannel = CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS.includes(channel) ? channel : "Email";
-  const destination = campaign.serviceLine === "Sports + athletes" ? "sports" : "home";
+  const destination = campaign.serviceLine === "Sports + athletes" || campaign.serviceLine === "Athletics buyer outreach" ? "sports" : "home";
   const link = buildChicagoShotsCampaignLink(campaign.attributionTag, selectedChannel, "", destination);
   try {
     await navigator.clipboard.writeText(link);
@@ -834,18 +834,18 @@ function campaignMarkup(data) {
   return `
     <section class="cs-campaign-engine" aria-labelledby="cs-campaign-title">
       <header class="cs-campaign-head">
-        <div><p class="cs-eyebrow">PRODUCTION CAMPAIGNS</p><h3 id="cs-campaign-title">Production plans & deliverables</h3></div>
+        <div><p class="cs-eyebrow">CAMPAIGNS</p><h3 id="cs-campaign-title">Plans & outcomes</h3></div>
         <div><b>${campaigns.filter(row => row.provenance === 'saved_plan').length}</b><span>saved campaign plans · ${campaigns.filter(row => row.provenance !== 'saved_plan').length} starter templates</span><button type="button" data-cs-new-campaign>${studioState.showCampaignForm ? "Close builder" : "New campaign"}</button></div>
       </header>
       ${studioState.showCampaignForm ? `<form class="cs-campaign-builder" data-cs-campaign-form>
         <header><div><span>NEW CAMPAIGN ENGINE</span><h4>Choose the lane. PhantomForce builds the operating plan.</h4></div><button type="button" data-cs-cancel-campaign aria-label="Close campaign builder">×</button></header>
         <div class="cs-campaign-form-grid">
           <label><span>Campaign name *</span><input name="name" required minlength="3" maxlength="120" placeholder="Example: Fall Sports Recruitment Push"></label>
-          <label><span>Campaign blueprint *</span><select name="template" required><option value="wedding">Wedding + milestone</option><option value="conference">Conference + expert media</option><option value="podcast">Podcast + expert series</option><option value="sports">Sports + athletes</option><option value="brand">Brand + business content</option><option value="custom">Custom campaign</option></select></label>
+          <label><span>Campaign blueprint *</span><select name="template" required><option value="wedding">Wedding + milestone</option><option value="conference">Conference + expert media</option><option value="podcast">Podcast + expert series</option><option value="sports">Sports + athletes</option><option value="outreach">Athletics buyer outreach</option><option value="brand">Brand + business content</option><option value="custom">Custom campaign</option></select></label>
           <label><span>Existing UTM campaign value</span><input name="attribution_tag" maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,79}" value="${esc(studioState.campaignAttributionTag || "")}" placeholder="Optional · e.g. fvpd-winter-basketball"><small>Paste the exact utm_campaign value. Website tracking accepts up to 80 letters, numbers, underscores, or hyphens.</small></label>
           <label><span>Date or timing</span><input name="date_label" maxlength="80" placeholder="November 2026 or Ongoing"></label>
-          <label class="is-wide"><span>Link to existing project</span><select name="project_id" ${projectRecords === null ? "disabled" : ""}><option value="">${projectRecords === null ? "Project list unavailable" : projects.length ? "No project link" : "No saved projects yet"}</option>${projects.map((project) => `<option value="${esc(project.id)}">${esc(projectLabel(project))}</option>`).join("")}</select><small>Links this campaign to the client project. Media, publishing receipts, and tagged inquiries can then be traced back to that work.</small></label>
-          <label class="is-wide"><span>Business outcome *</span><textarea name="target_outcome" required minlength="10" maxlength="320" rows="3" placeholder="What should this media make happen for the client?"></textarea></label>
+          <label class="is-wide"><span>Link to existing project</span><select name="project_id" ${projectRecords === null ? "disabled" : ""}><option value="">${projectRecords === null ? "Project list unavailable" : projects.length ? "No project link" : "No saved projects yet"}</option>${projects.map((project) => `<option value="${esc(project.id)}">${esc(projectLabel(project))}</option>`).join("")}</select><small>Links campaign activity and any resulting paid work to the client project.</small></label>
+          <label class="is-wide"><span>Business outcome *</span><textarea name="target_outcome" required minlength="10" maxlength="320" rows="3" placeholder="What business result should this campaign drive?"></textarea></label>
         </div>
         <fieldset><legend>Channel override <i>Optional—leave blank for blueprint recommendations</i></legend><div>${channelOptions.map((channel) => `<label><input type="checkbox" name="channels" value="${channel}"><span>${channel}</span></label>`).join("")}</div></fieldset>
         <footer><span>Creates an internal plan only. No post, email, or CRM message is sent.</span><button class="cs-button cs-button-primary" type="submit" ${studioState.campaignCreating ? "disabled" : ""}>${studioState.campaignCreating ? "Building…" : "Create campaign engine"}</button></footer>
@@ -906,12 +906,13 @@ function campaignMarkup(data) {
           const plannedLinkChannels = campaign.channels.filter(channel => channelOptions.includes(channel));
           const linkChannels = [...plannedLinkChannels, ...channelOptions.filter(channel => !plannedLinkChannels.includes(channel))];
           const linkedProject = projectsById.get(campaign.projectId);
+          const isBuyerOutreach = campaign.serviceLine === "Athletics buyer outreach";
           const projectLinkUpdating = studioState.campaignLinkUpdating === campaign.id;
           const progress = deliverables.length ? Math.round((reviewReady / deliverables.length) * 100) : 0;
           return `<article class="cs-campaign-card" data-cs-campaign-card="${esc(campaign.id)}">
             <header><div><span>${campaign.provenance === 'saved_plan' ? 'Saved plan' : 'Starter template · work not verified'} · ${esc(campaign.dateLabel)}</span><h4>${esc(campaign.name)}</h4><i>${esc(campaign.serviceLine)}</i></div><strong>${progress}%</strong></header>
             <p>${esc(campaign.targetOutcome)}</p>
-            ${campaign.provenance === 'saved_plan' ? `<section class="cs-campaign-project-link" aria-label="Campaign project link"><div><b>Project connection</b>${linkedProject ? `<button type="button" class="cs-link" data-cs-open-campaign-project="${esc(linkedProject.id)}">${esc(linkedProject.title)} →</button><small>${esc(linkedProject.clientContactId ? linkedProject.customer || "CRM client linked" : "No CRM client is linked to this project yet.")}</small>` : campaign.projectId ? `<small>Linked project is missing from the current project list.</small>` : `<small>No project linked. Campaign media, posts, and attributed inquiries are not yet connected to paid project records.</small>`}</div>
+            ${campaign.provenance === 'saved_plan' ? `<section class="cs-campaign-project-link" aria-label="Campaign project link"><div><b>Project connection</b>${linkedProject ? `<button type="button" class="cs-link" data-cs-open-campaign-project="${esc(linkedProject.id)}">${esc(linkedProject.title)} →</button><small>${esc(linkedProject.clientContactId ? linkedProject.customer || "CRM client linked" : "No CRM client is linked to this project yet.")}</small>` : campaign.projectId ? `<small>Linked project is missing from the current project list.</small>` : `<small>No project linked. ${isBuyerOutreach ? "Buyer responses and attributed inquiries are not yet connected to paid project records." : "Campaign media, posts, and attributed inquiries are not yet connected to paid project records."}</small>`}</div>
               <form data-cs-campaign-project-form="${esc(campaign.id)}"><input type="hidden" name="expected_project_id" value="${esc(campaign.projectId || "")}"><label><span>Project</span><select name="project_id" aria-label="Project linked to ${esc(campaign.name)}" ${projectRecords === null || projectLinkUpdating ? "disabled" : ""}><option value=""${campaign.projectId ? "" : " selected"}>No project link</option>${campaign.projectId && !linkedProject ? `<option value="${esc(campaign.projectId)}" selected>Current link unavailable</option>` : ""}${projects.map((project) => `<option value="${esc(project.id)}"${project.id === campaign.projectId ? " selected" : ""}>${esc(projectLabel(project))}</option>`).join("")}</select></label><button type="submit" class="cs-button" ${projectRecords === null || projectLinkUpdating ? "disabled" : ""}>${projectLinkUpdating ? "Saving…" : "Save link"}</button></form>
             </section>` : ""}
             <div class="cs-campaign-progress" aria-label="${progress}% review-ready"><i style="--progress:${progress}%"></i></div>
@@ -928,11 +929,11 @@ function campaignMarkup(data) {
                 return `<div class="cs-campaign-task is-${statusClass(deliverable.status)}"><i></i><div><b>${esc(deliverable.name)}</b><span>${campaignStatusLabel(deliverable.status)}</span></div><button type="button" ${attrs} ${(action.disabled || updating) ? "disabled" : ""}>${updating ? "Saving…" : esc(action.label)}</button></div>`;
               }).join("")}
             </div>
-            <div class="cs-campaign-foot"><div>${campaign.channels.map((channel) => `<span>${esc(channel)}</span>`).join("")}</div><div class="cs-attribution-row">${campaign.provenance === 'saved_plan' ? `<button type="button" data-cs-publish-campaign="${esc(campaign.id)}">Create linked post</button><select data-cs-link-source aria-label="Tracking source for ${esc(campaign.name)}">${linkChannels.map(channel => `<option value="${esc(channel)}">${esc(channel)}</option>`).join("")}</select>${campaignLinkTrackable ? `<code>${esc(campaign.attributionTag)}</code><button type="button" data-cs-copy-campaign="${esc(campaign.id)}" data-cs-campaign-name="${esc(campaign.name)}">Copy tracked link</button>` : `<span class="cs-campaign-untracked" title="${websiteTagTrackable ? 'This tag is shared by multiple saved plans.' : 'Use a unique tag of 1–80 letters, numbers, underscores, or hyphens.'}">${websiteTagTrackable ? 'Resolve duplicate tag' : 'Add a supported tag'}</span>`}` : '<span class="cs-campaign-untracked">Save campaign to create a tracked link</span>'}</div></div>
+            <div class="cs-campaign-foot"><div>${campaign.channels.map((channel) => `<span>${esc(channel)}</span>`).join("")}</div><div class="cs-attribution-row">${campaign.provenance === 'saved_plan' ? `${isBuyerOutreach ? '' : `<button type="button" data-cs-publish-campaign="${esc(campaign.id)}">Create linked post</button>`}<select data-cs-link-source aria-label="Tracking source for ${esc(campaign.name)}">${linkChannels.map(channel => `<option value="${esc(channel)}">${esc(channel)}</option>`).join("")}</select>${campaignLinkTrackable ? `<code>${esc(campaign.attributionTag)}</code><button type="button" data-cs-copy-campaign="${esc(campaign.id)}" data-cs-campaign-name="${esc(campaign.name)}">Copy tracked link</button>` : `<span class="cs-campaign-untracked" title="${websiteTagTrackable ? 'This tag is shared by multiple saved plans.' : 'Use a unique tag of 1–80 letters, numbers, underscores, or hyphens.'}">${websiteTagTrackable ? 'Resolve duplicate tag' : 'Add a supported tag'}</span>`}` : '<span class="cs-campaign-untracked">Save campaign to create a tracked link</span>'}</div></div>
           </article>`;
         }).join("") || `<p class="cs-empty">Campaign engines are not available yet.</p>`}
       </div>
-      <footer><span>Production updates are internal. Attribution shows real matched inquiries only.</span><b>Review stays in Approvals. Publishing requires a provider receipt.</b></footer>
+      <footer><span>Campaign updates are internal. Attribution shows real matched inquiries only.</span><b>Review stays in Approvals. Publishing requires a provider receipt.</b></footer>
     </section>`;
 }
 

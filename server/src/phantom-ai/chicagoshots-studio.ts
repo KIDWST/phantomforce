@@ -29,7 +29,7 @@ export function buildChicagoShotsReplyDraft(candidate: ChicagoShotsFollowUpCandi
   const subject = candidate.last_subject.toLowerCase().startsWith("re:")
     ? candidate.last_subject
     : `Re: ${candidate.last_subject || `ChicagoShots for ${candidate.organization}`}`;
-  const body = `Hi ${firstName(candidate.name)},\n\nI wanted to follow up about ${candidate.organization}. Here are a couple examples of ChicagoShots sports media work: https://chicagoshots.com/sports/.\n\nWhat does your program need from outside sports media this season, if anything?\n\nJordan West\nChicagoShots`;
+  const body = `Hi ${firstName(candidate.name)},\n\nChicagoShots sports work: https://chicagoshots.com/sports/.\n\nNeed game photo or video coverage? Check us out.\n\nJordan West\nChicagoShots`;
   return {
     id: `reply-${clean(candidate.task_id, 90)}`,
     ref: `nexprospex:${clean(candidate.task_id, 90)}`,

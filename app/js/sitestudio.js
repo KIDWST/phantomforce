@@ -2,7 +2,7 @@
 
 import {
   store, uid, visible, currentWs, wsName, pushActivity, ago, fmtMoney, workspaceStorageGetItem, session, isOwnerOperator,
-} from "./store.js?v=phantom-live-20261223-432";
+} from "./store.js?v=phantom-live-20261223-433";
 import {
   esc, baseSiteDraft, ensureSiteDesign, ensureSiteStore, applyWebsitePrompt, renderWebsitePreview,
   SITE_TEMPLATES, applySiteTemplate, cadenceSuffix,

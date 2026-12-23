@@ -66,9 +66,9 @@ assert.equal(isCrmFollowUpContact(contact({
 
 const draft = buildOutreachDraft(selected[0], settings);
 assert.match(draft.body, /https:\/\/chicagoshots\.com\/sports\//u, "ChicagoShots drafts should show relevant sports work.");
-assert.match(draft.body, /What does your program need/u, "ChicagoShots drafts should ask the buyer what they need.");
+assert.match(draft.body, /Need game photo or video coverage\? Check us out\./u, "ChicagoShots drafts should use one direct coverage check.");
 assert.doesNotMatch(draft.body, /game coverage|athlete profiles|recruiting reels|season-long social/u, "ChicagoShots drafts should not prescribe deliverables.");
-assert.match(draft.body, /public Chicago-area business listing/u, "Drafts must disclose the public research source.");
+assert.match(draft.body, /Your contact was listed publicly/u, "Drafts must disclose that the contact was found publicly.");
 assert.doesNotMatch(draft.body, /I researched|we spoke|following up/u, "Drafts cannot invent relationship history.");
 
 const root = await mkdtemp(join(tmpdir(), "phantomforce-crm-growth-"));
@@ -137,7 +137,7 @@ try {
   assert.equal(autopilot.sent, 1, "A verified provider receipt is required before autopilot counts a send.");
   assert.match(String(deliveredMessages[0]?.body), /business introduction from ChicagoShots/u);
   assert.match(String(deliveredMessages[0]?.body), /https:\/\/chicagoshots\.com\/sports\//u);
-  assert.match(String(deliveredMessages[0]?.body), /What does your program need/u);
+  assert.match(String(deliveredMessages[0]?.body), /Need game photo or video coverage\? Check us out\./u);
   assert.doesNotMatch(String(deliveredMessages[0]?.body), /game coverage|athlete profiles|recruiting reels|season-long social/u);
   assert.match(String(deliveredMessages[0]?.body), /123 Test Street, Chicago, IL 60601/u);
   assert.match(String(deliveredMessages[0]?.body), /reply “unsubscribe”/u);
@@ -158,7 +158,7 @@ try {
   assert.equal(followUp.sent, 1, "A new follow-up counts only after a provider receipt is recorded.");
   assert.equal(deliveredMessages.length, 2, "The executor should receive one initial email and one follow-up.");
   assert.match(String(deliveredMessages[1]?.body), /https:\/\/chicagoshots\.com\/sports\//u);
-  assert.match(String(deliveredMessages[1]?.body), /What does your program need/u);
+  assert.match(String(deliveredMessages[1]?.body), /Need game photo or video coverage\? Check us out\./u);
   assert.doesNotMatch(String(deliveredMessages[1]?.body), /I can send a concise option|coverage option|deliverables/u);
   assert.equal(deliveredMessages[1]?.thread_id, "thread-1", "Follow-ups must continue the verified provider thread.");
   assert.equal(deliveredMessages[1]?.in_reply_to_message_id, "provider-message-1", "Follow-ups must reply to the latest verified provider message.");

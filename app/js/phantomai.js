@@ -15,7 +15,7 @@ import {
   workspaceStorageSetItem,
   session,
   ctx,
-} from "./store.js?v=phantom-live-20261223-432";
+} from "./store.js?v=phantom-live-20261223-433";
 import { mountAgentConsole } from "./agentops.js?v=phantom-live-20261221-430";
 import { renderAutomation } from "./brandops.js?v=phantom-live-20261221-430";
 import { handleCommand, handleSmartCommand, handleInvoiceRequest, isInvoiceRequest } from "./command.js?v=phantom-live-20261221-430";

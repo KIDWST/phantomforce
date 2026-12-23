@@ -193,8 +193,8 @@ export function buildOutreachDraft(contact: GrowthContact, settings: GrowthSetti
         portfolio,
         "",
         sports
-          ? "I came across your program through a public Chicago-area business listing. What does your program need from an outside media partner this season, if anything?"
-          : "I came across your organization through a public Chicago-area business listing. What are you looking for from a media partner, if anything?",
+          ? "Your contact was listed publicly. Need game photo or video coverage? Check us out."
+          : "Your contact was listed publicly. Need photo or video coverage? Check us out.",
         "",
         "Best,",
         sender,
@@ -286,8 +286,8 @@ function buildFollowUpDraft(contact: GrowthContact, settings: GrowthSettings, po
         portfolio,
         "",
         sports
-          ? "What does your program need from an outside media partner this season, if anything?"
-          : "What are you looking for from a media partner, if anything?",
+          ? "Need game photo or video coverage? Check us out."
+          : "Need photo or video coverage? Check us out.",
         "",
         "Best,",
         sender,

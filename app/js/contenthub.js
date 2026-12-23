@@ -26,7 +26,7 @@ import {
 } from "./content-editor.js?v=phantom-live-20261221-430";
 import {
   currentTenantId, currentWs, ctx, session, store, visible, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem, wsName,
-} from "./store.js?v=phantom-live-20261223-432";
+} from "./store.js?v=phantom-live-20261223-433";
 import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261221-430";
 import { mountDeliverablesHandoff } from "./deliverables-handoff.js?v=phantom-live-20261221-430";
 import { mountContentDraftWorkspace, remapDraftMedia } from "./content-draft-composer.js?v=phantom-live-20261221-430";
