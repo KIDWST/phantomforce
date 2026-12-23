@@ -1,4 +1,4 @@
-import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261223-434";
+import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261223-435";
 import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261221-430";
 import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261221-430";
 import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261222-431";
@@ -14,7 +14,7 @@ import { createInstagramClient } from "./instagram-client.js?v=phantom-live-2026
 import { metricoolVideoValue } from "./metricool-video-library.js?v=phantom-live-20261221-430";
 import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261221-430";
 import { readChicagoShotsMetricoolPerformance } from "./chicagoshots-metricool-performance.js?v=phantom-live-20261221-430";
-import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261223-434";
+import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261223-435";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -32,6 +32,10 @@ const WEBSITE_ACTIVITY_CONTROL = `[${WEBSITE_ACTIVITY_ATTRIBUTE}]`;
 const websiteMetricSelector = metric => `[${WEBSITE_ACTIVITY_ATTRIBUTE}="${metric}"]`;
 const WEBSITE_DAILY_DETAILS = "[data-cs-website-daily]";
 const INQUIRY_LABELS = { new: "New", reviewing: "Reviewing", qualified: "Qualified", booked: "Booked", closed: "Closed" };
+const BUYER_OUTREACH_STATUS_LABELS = Object.freeze({
+  not_contacted: "Not contacted", draft_ready: "Draft ready", sent: "Sent", replied: "Reply received",
+  qualified: "Qualified", quote_requested: "Quote requested", not_now: "Not now", not_a_fit: "Not a fit",
+});
 const PAID_CAMPAIGN_SOURCE_LABELS = Object.freeze({
   email: "Email", instagram: "Instagram", tiktok: "TikTok", youtube: "YouTube",
   facebook: "Facebook", linkedin: "LinkedIn", podcast: "Podcast", website: "Website",
@@ -774,6 +778,40 @@ async function updateCampaignContacts(form) {
   }
 }
 
+async function updateCampaignContactOutcome(form) {
+  const lease = captureStudio();
+  const campaignId = form.dataset.csCampaignContactOutcomeForm || "";
+  const contactId = form.dataset.csContactId || "";
+  const campaign = studioState.data?.campaigns?.find((row) => row.id === campaignId && row.provenance === "saved_plan");
+  const currentIds = Array.isArray(campaign?.contactIds) ? campaign.contactIds : [];
+  if (!campaign || campaign.serviceLine !== "Athletics buyer outreach" || !currentIds.includes(contactId)) {
+    return notify("Refresh Studio before changing that buyer status.", lease);
+  }
+  const expectedValue = form.elements.namedItem("expected_status")?.value || "";
+  const expectedStatus = expectedValue || null;
+  const status = form.elements.namedItem("status")?.value || "";
+  if (!Object.hasOwn(BUYER_OUTREACH_STATUS_LABELS, status)) return notify("Choose a valid buyer status.", lease);
+  const key = `${campaignId}:${contactId}`;
+  studioState.campaignContactOutcomeUpdating = key;
+  rerender();
+  try {
+    const payload = await api(`/phantom-ai/ops/chicagoshots/campaigns/${encodeURIComponent(campaignId)}/contacts/${encodeURIComponent(contactId)}/outcome`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status, expected_status: expectedStatus }),
+    }, lease);
+    if (!studioCurrent(lease)) return;
+    studioState.campaignContactOutcomeUpdating = "";
+    notify(payload.changed ? `Buyer status saved: ${BUYER_OUTREACH_STATUS_LABELS[status]}.` : "Buyer status is up to date.", lease);
+    await loadStudio(true);
+  } catch (error) {
+    if (!studioCurrent(lease)) return;
+    studioState.campaignContactOutcomeUpdating = "";
+    notify(error?.message || "Buyer status could not be saved.", lease);
+    rerender();
+  }
+}
+
 function dashboardHeading() {
   const showSchedule = studioLease?.workspace === TENANT_ID && Boolean(studioLease.token);
   const loading = studioState.status === "loading";
@@ -960,6 +998,10 @@ function campaignMarkup(data) {
           const isBuyerOutreach = campaign.serviceLine === "Athletics buyer outreach";
           const projectLinkUpdating = studioState.campaignLinkUpdating === campaign.id;
           const linkedContactIds = Array.isArray(campaign.contactIds) ? [...new Set(campaign.contactIds.filter(id => typeof id === "string"))].sort() : [];
+          const contactOutcomes = Array.isArray(campaign.contactOutcomes) ? campaign.contactOutcomes : [];
+          const outcomesByContact = new Map(contactOutcomes.filter(row => row && typeof row.contactId === "string" && Object.hasOwn(BUYER_OUTREACH_STATUS_LABELS, row.status)).map(row => [row.contactId, row]));
+          const responseCount = linkedContactIds.filter(id => ["replied", "qualified", "quote_requested"].includes(outcomesByContact.get(id)?.status)).length;
+          const qualifiedCount = linkedContactIds.filter(id => ["qualified", "quote_requested"].includes(outcomesByContact.get(id)?.status)).length;
           const crmContacts = Array.isArray(data.crmContacts) ? data.crmContacts : null;
           const contactLinkUpdating = studioState.campaignContactLinkUpdating === campaign.id;
           const progress = deliverables.length ? Math.round((reviewReady / deliverables.length) * 100) : 0;
@@ -971,9 +1013,10 @@ function campaignMarkup(data) {
             </section>` : ""}
             ${campaign.provenance === "saved_plan" && isBuyerOutreach && canManageActiveOrg() ? `<section class="cs-campaign-project-link cs-campaign-contact-link" aria-label="Campaign CRM contacts"><div><b>CRM buyer contacts</b><small>${linkedContactIds.length ? `${linkedContactIds.length} contact${linkedContactIds.length === 1 ? "" : "s"} linked` : "No school contacts linked yet."}</small></div>
               <form data-cs-campaign-contact-form="${esc(campaign.id)}"><input type="hidden" name="expected_contact_ids" value="${esc(JSON.stringify(linkedContactIds))}"><label><span>Saved contacts</span><select multiple size="4" name="contact_ids" aria-label="CRM contacts linked to ${esc(campaign.name)}" ${crmContacts === null || contactLinkUpdating ? "disabled" : ""}>${linkedContactIds.filter(id => !crmContacts?.some(contact => contact.id === id)).map(id => `<option value="${esc(id)}" selected>Unavailable CRM contact · ${esc(id.slice(0, 8))}</option>`).join("")}${(crmContacts || []).map(contact => `<option value="${esc(contact.id)}"${linkedContactIds.includes(contact.id) ? " selected" : ""}>${esc(contact.name)}${contact.organization ? ` · ${esc(contact.organization)}` : ""}</option>`).join("")}</select><small>${crmContacts === null ? "CRM contacts could not be loaded. Refresh Studio to retry." : crmContacts.length ? "Select the school contacts tied to this outreach." : "Add school contacts in CRM first."}</small></label><button type="submit" class="cs-button" ${crmContacts === null || contactLinkUpdating ? "disabled" : ""}>${contactLinkUpdating ? "Saving…" : "Save contacts"}</button></form>
+              ${linkedContactIds.length ? `<details class="cs-campaign-buyer-progress"><summary>Buyer progress · ${responseCount} replies · ${qualifiedCount} qualified</summary><p>Owner-recorded outreach only. Paid work is counted from linked project and invoice records.</p>${crmContacts === null ? `<p class="cs-campaign-buyer-unavailable">CRM contacts unavailable. Refresh Studio to retry.</p>` : linkedContactIds.map(id => { const contact = crmContacts.find(row => row.id === id); const outcome = outcomesByContact.get(id); const status = outcome?.status || "not_contacted"; const key = `${campaign.id}:${id}`; const updating = studioState.campaignContactOutcomeUpdating === key; return contact ? `<form data-cs-campaign-contact-outcome-form="${esc(campaign.id)}" data-cs-contact-id="${esc(id)}"><input type="hidden" name="expected_status" value="${esc(outcome?.status || "")}"><label><span>${esc(contact.name)}${contact.organization ? ` · ${esc(contact.organization)}` : ""}</span><select name="status" aria-label="Outreach status for ${esc(contact.name)}" ${updating ? "disabled" : ""}>${Object.entries(BUYER_OUTREACH_STATUS_LABELS).map(([value, label]) => `<option value="${value}"${status === value ? " selected" : ""}>${label}</option>`).join("")}</select></label><button type="submit" class="cs-button" ${updating ? "disabled" : ""}>${updating ? "Saving…" : "Save"}</button></form>` : `<p class="cs-campaign-buyer-unavailable">Linked CRM contact unavailable · ${esc(id.slice(0, 8))}</p>`; }).join("")}</details>` : ""}
             </section>` : ""}
             <div class="cs-campaign-progress" aria-label="${progress}% review-ready"><i style="--progress:${progress}%"></i></div>
-            <div class="cs-campaign-counts"><span>${assetCount} assets</span><span>${inquiryCount} attributed inquiries</span><span>${reviewReady} review-ready</span><span>${inProgress} in progress</span><span>${deliverables.length} tasks</span>${campaign.provenance === 'saved_plan' ? `<span>${displayCount(social.verified_posts)} verified posts</span><span>${displayCount(social.scheduled_posts)} direct scheduled</span><span>${displayCount(social.manual_records)} manual records</span><span>${displayCount(social.attention_posts)} direct needs attention</span>${data.metricool ? `<span>${metricool.verified} Metricool verified live</span><span>${metricool.scheduled} Metricool scheduled</span><span>${metricool.attention} Metricool needs attention</span><span>${metricool.pending} Metricool in progress</span>` : ''}${websiteOutcome}${paidOutcome}${paidChannelOutcome}${paidPostOutcome}` : ''}</div>
+            <div class="cs-campaign-counts"><span>${assetCount} assets</span><span>${inquiryCount} attributed inquiries</span>${campaign.provenance === 'saved_plan' && isBuyerOutreach ? `<span title="Owner-recorded outreach states, not automatic email evidence.">${responseCount} replies · ${qualifiedCount} qualified</span>` : ""}<span>${reviewReady} review-ready</span><span>${inProgress} in progress</span><span>${deliverables.length} tasks</span>${campaign.provenance === 'saved_plan' ? `<span>${displayCount(social.verified_posts)} verified posts</span><span>${displayCount(social.scheduled_posts)} direct scheduled</span><span>${displayCount(social.manual_records)} manual records</span><span>${displayCount(social.attention_posts)} direct needs attention</span>${data.metricool ? `<span>${metricool.verified} Metricool verified live</span><span>${metricool.scheduled} Metricool scheduled</span><span>${metricool.attention} Metricool needs attention</span><span>${metricool.pending} Metricool in progress</span>` : ''}${websiteOutcome}${paidOutcome}${paidChannelOutcome}${paidPostOutcome}` : ''}</div>
             ${campaign.provenance === 'saved_plan' && metricool.posts.length ? `<nav class="cs-campaign-social-links" aria-label="Verified Metricool posts">${metricool.posts.map((post) => `<div><a href="${esc(post.publicUrl)}" target="_blank" rel="noopener noreferrer">Open ${esc(post.network)} post ↗</a>${post.metrics.length ? `<small>${post.metrics.map(metric => `${esc(metric.label)}: ${esc(metric.source === "metricool" ? metricoolVideoValue(metric) : displayCount(metric.value))} · observed ${esc(shortDate(metric.observedAt))}`).join(' · ')}</small>` : ''}</div>`).join('')}</nav>` : ''}
             <div class="cs-campaign-deliverables">
               ${deliverables.map((deliverable) => {
@@ -1463,6 +1506,11 @@ function wire(root) {
     event.preventDefault();
     if (!event.currentTarget.reportValidity()) return;
     void updateCampaignContacts(event.currentTarget);
+  });
+  on("[data-cs-campaign-contact-outcome-form]", "submit", (event) => {
+    event.preventDefault();
+    if (!event.currentTarget.reportValidity()) return;
+    void updateCampaignContactOutcome(event.currentTarget);
   });
   on("[data-cs-open-campaign-project]", "click", ({ currentTarget }) => {
     const projectId = currentTarget.dataset.csOpenCampaignProject || "";

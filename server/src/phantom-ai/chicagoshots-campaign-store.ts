@@ -4,6 +4,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export type ChicagoShotsCampaignDeliverableStatus = "planned" | "in_progress" | "ready_for_review" | "approved" | "published";
+export const CHICAGOSHOT_OUTREACH_CONTACT_STATUSES = ["not_contacted", "draft_ready", "sent", "replied", "qualified", "quote_requested", "not_now", "not_a_fit"] as const;
+export type ChicagoShotsOutreachContactStatus = typeof CHICAGOSHOT_OUTREACH_CONTACT_STATUSES[number];
 
 export type ChicagoShotsCampaign = {
   id: string;
@@ -16,6 +18,8 @@ export type ChicagoShotsCampaign = {
   projectLinkHistory?: Array<{ fromProjectId: string | null; toProjectId: string | null; actor: string; at: string }>;
   contactIds?: string[];
   contactLinkHistory?: Array<{ fromContactIds: string[]; toContactIds: string[]; actor: string; at: string }>;
+  contactOutcomes?: Array<{ contactId: string; status: ChicagoShotsOutreachContactStatus; actor: string; updatedAt: string }>;
+  contactOutcomeHistory?: Array<{ contactId: string; from: ChicagoShotsOutreachContactStatus | null; to: ChicagoShotsOutreachContactStatus; actor: string; at: string }>;
   channels: string[];
   deliverables: Array<{
     id: string;
@@ -39,6 +43,7 @@ const repoRoot = resolve(moduleDir, "../../..");
 const defaultPath = resolve(repoRoot, "server/.local/chicagoshots-campaigns/campaigns.json");
 const INTERNAL_STATUSES = new Set<ChicagoShotsCampaignDeliverableStatus>(["planned", "in_progress", "ready_for_review"]);
 const CAMPAIGN_TEMPLATES = new Set(["wedding", "conference", "podcast", "sports", "brand", "outreach", "custom"]);
+const OUTREACH_CONTACT_STATUSES = new Set<ChicagoShotsOutreachContactStatus>(CHICAGOSHOT_OUTREACH_CONTACT_STATUSES);
 let lock: Promise<unknown> = Promise.resolve();
 
 function storePath(override?: string) {
@@ -272,6 +277,68 @@ export async function updateChicagoShotsCampaignContacts(input: {
       actor: String(input.actor || "unknown").slice(0, 180),
       at: now,
     }].slice(-100);
+    campaign.updatedAt = now;
+    await writeDocument(document, input.root);
+    return { campaign, changed: true };
+  } finally {
+    release();
+  }
+}
+
+export async function updateChicagoShotsCampaignContactOutcome(input: {
+  campaignId: string;
+  contactId: string;
+  expectedStatus: ChicagoShotsOutreachContactStatus | null;
+  status: ChicagoShotsOutreachContactStatus;
+  actor: string;
+  root?: string;
+}) {
+  if (!OUTREACH_CONTACT_STATUSES.has(input.status) || (input.expectedStatus !== null && !OUTREACH_CONTACT_STATUSES.has(input.expectedStatus))) {
+    throw Object.assign(new Error("Choose a valid outreach status."), { statusCode: 400 });
+  }
+  const contactId = String(input.contactId || "").trim();
+  if (!contactId || contactId.length > 180) throw Object.assign(new Error("Choose a saved ChicagoShots CRM contact."), { statusCode: 400 });
+  const current = lock;
+  let release = () => {};
+  lock = new Promise<void>((resolveLock) => { release = resolveLock; });
+  await current.catch(() => undefined);
+  try {
+    const document = await readDocument(input.root);
+    const campaign = document.campaigns.find((item) => item.id === input.campaignId);
+    if (!campaign) throw Object.assign(new Error("Campaign not found."), { statusCode: 404 });
+    if (seedCampaigns().some((starter) => starter.id === campaign.id)) {
+      throw Object.assign(new Error("Starter templates cannot track CRM buyer outcomes. Create a saved campaign first."), { statusCode: 409 });
+    }
+    if (campaign.serviceLine !== "Athletics buyer outreach") {
+      throw Object.assign(new Error("CRM buyer outcomes can only be recorded on athletics outreach plans."), { statusCode: 409 });
+    }
+    if (!normalizedContactIds(campaign.contactIds).includes(contactId)) {
+      throw Object.assign(new Error("Link this ChicagoShots CRM contact to the outreach plan before tracking its status."), { statusCode: 409 });
+    }
+    const outcomes = campaign.contactOutcomes ?? [];
+    if (!Array.isArray(outcomes) || outcomes.some((row) => !row || typeof row.contactId !== "string" || !OUTREACH_CONTACT_STATUSES.has(row.status) || typeof row.actor !== "string" || typeof row.updatedAt !== "string")) {
+      throw Object.assign(new Error("Saved outreach status data needs owner review before it can be changed."), { statusCode: 503 });
+    }
+    const existing = outcomes.find((row) => row.contactId === contactId) ?? null;
+    const previous = existing?.status ?? null;
+    if (previous !== input.expectedStatus) {
+      throw Object.assign(new Error("This buyer’s outreach status changed. Refresh Studio before saving again."), { statusCode: 409 });
+    }
+    if (previous === input.status) return { campaign, changed: false };
+    const now = new Date().toISOString();
+    campaign.contactOutcomes = [...outcomes.filter((row) => row.contactId !== contactId), {
+      contactId,
+      status: input.status,
+      actor: String(input.actor || "unknown").slice(0, 180),
+      updatedAt: now,
+    }].slice(-20);
+    campaign.contactOutcomeHistory = [...(campaign.contactOutcomeHistory ?? []), {
+      contactId,
+      from: previous,
+      to: input.status,
+      actor: String(input.actor || "unknown").slice(0, 180),
+      at: now,
+    }].slice(-500);
     campaign.updatedAt = now;
     await writeDocument(document, input.root);
     return { campaign, changed: true };

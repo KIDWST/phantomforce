@@ -1,6 +1,6 @@
 /* The existing Facebook card owns this child controller. No legacy account
  * catalog or browser persistence carries these Page identities or OAuth data. */
-import { currentTenantId, session } from "./store.js?v=phantom-live-20261223-434";
+import { currentTenantId, session } from "./store.js?v=phantom-live-20261223-435";
 import { createFacebookPagesClient, createFacebookPopupFlow, facebookPostReactionCandidateId } from "./facebook-pages-client.js?v=phantom-live-20261221-430";
 import { createAnalyticsSourceClient } from "./analytics-source-client.js?v=phantom-live-20261221-430";
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);

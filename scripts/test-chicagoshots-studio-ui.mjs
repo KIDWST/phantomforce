@@ -14,6 +14,7 @@ const outcomes = readFileSync(new URL("../app/js/chicagoshots-project-outcomes.j
 const websiteDesk = readFileSync(new URL("../app/js/chicagoshots-website-desk.js", import.meta.url), "utf8");
 const css = readFileSync(new URL("../app/chicagoshots-studio.css", import.meta.url), "utf8");
 const server = readFileSync(new URL("../server/src/index.ts", import.meta.url), "utf8");
+const campaignStore = readFileSync(new URL("../server/src/phantom-ai/chicagoshots-campaign-store.ts", import.meta.url), "utf8");
 const storage = readFileSync(new URL("../server/src/phantom-ai/content-asset-storage.ts", import.meta.url), "utf8");
 
 assert.match(main, /chicagoshots:\s*\{\s*title: "ChicagoShots Studio"[\s\S]{0,160}render:\s*\(body\)\s*=>\s*\{\s*const focusCampaignId = pendingChicagoShotsCampaignFocus;\s*pendingChicagoShotsCampaignFocus = "";\s*return renderChicagoShotsStudio\(body,/u,
@@ -225,6 +226,14 @@ assert.match(server, /campaigns\/:campaignId\/contacts[\s\S]*orgId: CHICAGOSHOTS
   "Outreach contact links are checked against the ChicagoShots tenant before being stored.");
 assert.match(studio, /campaign-contact-options[\s\S]*updateCampaignContacts[\s\S]*data-cs-campaign-contact-form[\s\S]*Save contacts/u,
   "Studio lets the owner link saved CRM contacts directly to athletics outreach.");
+assert.match(server, /campaigns\/:campaignId\/contacts\/:contactId\/outcome[\s\S]*orgId: CHICAGOSHOTS_WORKSPACE_ID, id: contactId[\s\S]*updateChicagoShotsCampaignContactOutcome/u,
+  "Outreach outcomes can be recorded only against verified ChicagoShots CRM contacts.");
+assert.match(campaignStore, /contactOutcomeHistory[\s\S]*expectedStatus[\s\S]*Starter templates cannot track CRM buyer outcomes/u,
+  "Buyer outcome changes are audited, stale writes conflict, and starter templates stay out of real buyer tracking.");
+assert.match(studio, /Buyer progress[\s\S]*Owner-recorded outreach only[\s\S]*data-cs-campaign-contact-outcome-form[\s\S]*Save/u,
+  "Studio exposes compact owner-recorded progress only on saved athletics outreach plans.");
+assert.doesNotMatch(campaignStore, /contactOutcomeHistory[^\n]*paid_project|quote_requested[^\n]*paid/u,
+  "Paid work must stay connected to verified project and invoice evidence, not a manually selected outreach status.");
 assert.match(server, /campaign_id[\s\S]*campaignId[\s\S]*Choose a current saved ChicagoShots campaign/u);
 assert.match(server, /social_publications:[\s\S]*verified_posts:[\s\S]*scheduled_posts:[\s\S]*manual_records:[\s\S]*attention_posts/u);
 assert.match(server, /campaign_id[\s\S]*ChicagoShots campaign not found\.[\s\S]*campaignId/u);

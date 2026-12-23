@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-12-22",
+  "lastUpdated": "2026-12-23",
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
@@ -7403,6 +7403,29 @@
           "file": "app/js/chicagoshots-studio.js",
           "pattern": "campaign-contact-options[\\s\\S]*updateCampaignContacts[\\s\\S]*data-cs-campaign-contact-form[\\s\\S]*Save contacts",
           "description": "Studio exposes saved CRM contact linking inside the relevant outreach plan."
+        }
+      ]
+    },
+    {
+      "id": "chicagoshots-outreach-buyer-outcomes",
+      "status": "active",
+      "title": "ChicagoShots outreach records owner-reported buyer outcomes separately from paid work",
+      "ownerDecision": "Keep a simple progress trail from a linked school buyer through replies and qualification; never treat an owner-entered status as verified revenue or a sent email.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/phantom-ai/chicagoshots-campaign-store.ts",
+          "pattern": "CHICAGOSHOT_OUTREACH_CONTACT_STATUSES[\\s\\S]*contactOutcomeHistory[\\s\\S]*previous !== input.expectedStatus[\\s\\S]*await writeDocument",
+          "description": "Buyer outcomes use a controlled status list, history, and stale-write protection on saved outreach plans."
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "contacts/:contactId/outcome[\\s\\S]*canManageWorkspaceModules[\\s\\S]*orgId: CHICAGOSHOTS_WORKSPACE_ID, id: contactId[\\s\\S]*updateChicagoShotsCampaignContactOutcome[\\s\\S]*external_send: false",
+          "description": "Only ChicagoShots managers can record a same-tenant CRM outcome, without sending email."
+        },
+        {
+          "file": "app/js/chicagoshots-studio.js",
+          "pattern": "Owner-recorded outreach only\\. Paid work is counted from linked project and invoice records\\.[\\s\\S]*data-cs-campaign-contact-outcome-form[\\s\\S]*qualified",
+          "description": "Studio labels manually recorded reply/qualification counts and keeps paid results tied to project and invoice evidence."
         }
       ]
     }

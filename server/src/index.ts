@@ -325,7 +325,7 @@ import { getChicagoShotsNexProspexCrm } from "./phantom-ai/chicagoshots-nexprosp
 import { buildChicagoShotsReplyDrafts } from "./phantom-ai/chicagoshots-studio.js";
 import { createChicagoShotsInquiry, getChicagoShotsInquiry, listChicagoShotsInquiries } from "./phantom-ai/chicagoshots-inquiry-store.js";
 import { CHICAGOSHOTS_WORKSPACE_ID, addChicagoShotsInquiryToCrm, findChicagoShotsInquiryContacts } from "./phantom-ai/chicagoshots-inquiry-crm.js";
-import { createChicagoShotsCampaign, listChicagoShotsCampaigns, updateChicagoShotsCampaignContacts, updateChicagoShotsCampaignDeliverable, updateChicagoShotsCampaignProject } from "./phantom-ai/chicagoshots-campaign-store.js";
+import { CHICAGOSHOT_OUTREACH_CONTACT_STATUSES, createChicagoShotsCampaign, listChicagoShotsCampaigns, updateChicagoShotsCampaignContactOutcome, updateChicagoShotsCampaignContacts, updateChicagoShotsCampaignDeliverable, updateChicagoShotsCampaignProject } from "./phantom-ai/chicagoshots-campaign-store.js";
 import { buildLiveSmokePreflightReport } from "./phantom-ai/live-smoke-preflight.js";
 import {
   getSecurityScannerStatus,
@@ -10530,6 +10530,41 @@ app.patch("/phantom-ai/ops/chicagoshots/campaigns/:campaignId/contacts", async (
     return reply.code(Number.isInteger(statusCode) && statusCode >= 400 && statusCode < 600 ? statusCode : 503).send({
       ok: false,
       error: error instanceof Error ? error.message : "Campaign CRM contacts could not be saved.",
+    });
+  }
+});
+
+app.patch("/phantom-ai/ops/chicagoshots/campaigns/:campaignId/contacts/:contactId/outcome", async (request, reply) => {
+  const session = requireClientWorkspaceView(request, reply, CHICAGOSHOTS_WORKSPACE_ID);
+  if (!session) return reply;
+  if (!canManageWorkspaceModules(session, CHICAGOSHOTS_WORKSPACE_ID)) {
+    return reply.code(403).send({ ok: false, error: "ChicagoShots campaign-management access is required." });
+  }
+  const params = request.params as { campaignId?: string; contactId?: string };
+  const body = (request.body ?? {}) as { status?: unknown; expected_status?: unknown };
+  const isStatus = (value: unknown): value is typeof CHICAGOSHOT_OUTREACH_CONTACT_STATUSES[number] =>
+    typeof value === "string" && (CHICAGOSHOT_OUTREACH_CONTACT_STATUSES as readonly string[]).includes(value);
+  const expectedStatus = body.expected_status === null ? null : body.expected_status;
+  if (!isStatus(body.status) || (expectedStatus !== null && !isStatus(expectedStatus))) {
+    return reply.code(400).send({ ok: false, error: "Choose a valid outreach status and refresh Studio before saving." });
+  }
+  const contactId = String(params.contactId || "").trim();
+  if (!contactId || contactId.length > 180) return reply.code(400).send({ ok: false, error: "Choose a saved ChicagoShots CRM contact." });
+  const db = crmDb(reply);
+  if (!db) return reply;
+  try {
+    const owned = await db.contact.findFirst({ where: { orgId: CHICAGOSHOTS_WORKSPACE_ID, id: contactId }, select: { id: true } });
+    if (!owned) return reply.code(400).send({ ok: false, error: "That CRM contact is no longer available in ChicagoShots." });
+    const result = await updateChicagoShotsCampaignContactOutcome({
+      campaignId: String(params.campaignId || ""), contactId,
+      expectedStatus: expectedStatus as typeof CHICAGOSHOT_OUTREACH_CONTACT_STATUSES[number] | null,
+      status: body.status, actor: session.id,
+    });
+    return reply.send({ ok: true, tenant_id: CHICAGOSHOTS_WORKSPACE_ID, campaign: result.campaign, changed: result.changed, external_send: false });
+  } catch (error) {
+    const statusCode = Number((error as { statusCode?: unknown })?.statusCode || 503);
+    return reply.code(Number.isInteger(statusCode) && statusCode >= 400 && statusCode < 600 ? statusCode : 503).send({
+      ok: false, error: error instanceof Error ? error.message : "Outreach status could not be saved.", external_send: false,
     });
   }
 });

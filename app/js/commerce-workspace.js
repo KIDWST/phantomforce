@@ -1,8 +1,8 @@
-import { ctx, session, currentWs } from "./store.js?v=phantom-live-20261223-434";
+import { ctx, session, currentWs } from "./store.js?v=phantom-live-20261223-435";
 import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261221-430";
 
 import { createPrintOpportunityState, renderPrintOpportunities } from "./print-opportunity.js?v=phantom-live-20261221-430";
-import { createBambuFeedState, renderBambuPrintFeed } from "./bambu-print-feed.js?v=phantom-live-20261223-434";
+import { createBambuFeedState, renderBambuPrintFeed } from "./bambu-print-feed.js?v=phantom-live-20261223-435";
 import { renderBambuPrinterSetup } from "./bambu-printer-setup.js?v=phantom-live-20261221-430";
 
 const mounts = new WeakMap();

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { buildChicagoShotsReplyDrafts } from "../src/phantom-ai/chicagoshots-studio.js";
 import { createChicagoShotsInquiry, listChicagoShotsInquiries } from "../src/phantom-ai/chicagoshots-inquiry-store.js";
-import { createChicagoShotsCampaign, listChicagoShotsCampaigns, updateChicagoShotsCampaignContacts, updateChicagoShotsCampaignDeliverable } from "../src/phantom-ai/chicagoshots-campaign-store.js";
+import { createChicagoShotsCampaign, listChicagoShotsCampaigns, updateChicagoShotsCampaignContactOutcome, updateChicagoShotsCampaignContacts, updateChicagoShotsCampaignDeliverable } from "../src/phantom-ai/chicagoshots-campaign-store.js";
 
 const sampleFollowUps = Array.from({ length: 4 }, (_, index) => ({
   task_id: `synthetic-task-${index + 1}`,
@@ -118,6 +118,34 @@ try {
   });
   assert.deepEqual(linkedBuyers.campaign.contactIds, ["crm-school-1", "crm-school-2"]);
   assert.deepEqual(linkedBuyers.campaign.contactLinkHistory?.[0]?.toContactIds, ["crm-school-1", "crm-school-2"]);
+  const markedDraft = await updateChicagoShotsCampaignContactOutcome({
+    campaignId: outreachCampaign.id, contactId: "crm-school-1", expectedStatus: null, status: "draft_ready", actor: "test-operator", root: campaignFile,
+  });
+  assert.equal(markedDraft.campaign.contactOutcomes?.[0]?.status, "draft_ready");
+  assert.equal(markedDraft.campaign.contactOutcomeHistory?.[0]?.from, null);
+  assert.equal(markedDraft.campaign.contactOutcomeHistory?.[0]?.to, "draft_ready");
+  const markedSent = await updateChicagoShotsCampaignContactOutcome({
+    campaignId: outreachCampaign.id, contactId: "crm-school-1", expectedStatus: "draft_ready", status: "sent", actor: "test-operator", root: campaignFile,
+  });
+  assert.equal(markedSent.campaign.contactOutcomes?.[0]?.status, "sent");
+  await assert.rejects(
+    () => updateChicagoShotsCampaignContactOutcome({
+      campaignId: outreachCampaign.id, contactId: "crm-school-1", expectedStatus: "draft_ready", status: "replied", actor: "test-operator", root: campaignFile,
+    }),
+    /status changed/u,
+  );
+  await assert.rejects(
+    () => updateChicagoShotsCampaignContactOutcome({
+      campaignId: outreachCampaign.id, contactId: "crm-school-3", expectedStatus: null, status: "replied", actor: "test-operator", root: campaignFile,
+    }),
+    /Link this ChicagoShots CRM contact/u,
+  );
+  await assert.rejects(
+    () => updateChicagoShotsCampaignContactOutcome({
+      campaignId: "wedding-2026-09-26", contactId: "crm-school-1", expectedStatus: null, status: "replied", actor: "test-operator", root: campaignFile,
+    }),
+    /Starter templates/u,
+  );
   await assert.rejects(
     () => updateChicagoShotsCampaignContacts({
       campaignId: outreachCampaign.id,
@@ -392,6 +420,21 @@ try {
     const linkedContactBody = JSON.parse(linkedContactResponse.payload) as { campaign: { contactIds?: string[] }; changed: boolean };
     assert.deepEqual(linkedContactBody.campaign.contactIds, [schoolContact.id]);
     assert.equal(linkedContactBody.changed, true);
+    const saveBuyerOutcome = (contactId: string, status: string, expectedStatus: string | null) => app.inject({
+      method: "PATCH",
+      url: `/phantom-ai/ops/chicagoshots/campaigns/${encodeURIComponent(athleticsCampaign.campaign.id)}/contacts/${encodeURIComponent(contactId)}/outcome`,
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      payload: JSON.stringify({ status, expected_status: expectedStatus }),
+    });
+    const markedBuyerSent = await saveBuyerOutcome(schoolContact.id, "sent", null);
+    assert.equal(markedBuyerSent.statusCode, 200);
+    const markedBuyerSentBody = JSON.parse(markedBuyerSent.payload) as { campaign: { contactOutcomes?: Array<{ contactId: string; status: string }> }; changed: boolean; external_send: boolean };
+    assert.deepEqual(markedBuyerSentBody.campaign.contactOutcomes?.map(({ contactId, status }) => ({ contactId, status })), [{ contactId: schoolContact.id, status: "sent" }]);
+    assert.equal(markedBuyerSentBody.changed, true);
+    assert.equal(markedBuyerSentBody.external_send, false, "Recording a status never sends an email.");
+    assert.equal((await saveBuyerOutcome(schoolContact.id, "replied", null)).statusCode, 409, "A stale status write cannot skip over a more recent update.");
+    assert.equal((await saveBuyerOutcome(foreignSchoolContact.id, "replied", null)).statusCode, 400, "A CRM contact from another tenant cannot receive an outreach status.");
+    assert.equal((await saveBuyerOutcome(schoolContact.id, "paid_project", "sent")).statusCode, 400, "Paid outcomes cannot be self-reported through the outreach status picker.");
     const crossTenantContact = await saveContacts([foreignSchoolContact.id], [schoolContact.id]);
     assert.equal(crossTenantContact.statusCode, 400, "Contacts from another tenant cannot be linked to a ChicagoShots campaign.");
     const staleContactWrite = await saveContacts([], []);
