@@ -1320,6 +1320,7 @@ function siteMarkup(website, sportsLandingRequests, sportsDateRangeRequests, spo
   };
   const film = observedPage("elgin_film");
   const sportsBusiness = observedFunnel("sports_business");
+  const brandBusiness = observedFunnel("brand_business");
   const coverage = [
     { label: "Football", key: "football", browser: observedPage("football_coverage"), requests: footballCoverageLandingRequests },
     { label: "Basketball", key: "basketball", browser: observedPage("basketball_coverage"), requests: basketballCoverageLandingRequests },
@@ -1346,6 +1347,12 @@ function siteMarkup(website, sportsLandingRequests, sportsDateRangeRequests, spo
     ["Forms started", sportsBusiness?.inquiry_starts, "Awaiting tagged route activity"],
     ["Browser form submissions", sportsBusiness?.inquiry_submissions, "Awaiting tagged route activity"],
   ];
+  const brandBusinessRows = [
+    ["Tracked page views", brandBusiness?.page_views, "Awaiting tagged route activity"],
+    ["Business-page CTA clicks", brandBusiness?.cta_clicks, "Awaiting tagged route activity"],
+    ["Forms started", brandBusiness?.inquiry_starts, "Awaiting tagged route activity"],
+    ["Browser form submissions", brandBusiness?.inquiry_submissions, "Awaiting tagged route activity"],
+  ];
   const sportsMetrics = (rows) => rows.map(([label, value, status]) =>
     `<div><dt>${label}</dt>${measuredCount(value) ? `<dd>${displayCount(value)}</dd>`
       : `<dd data-unavailable>${studioState.status === "loading" ? "Checking…" : status || "Unavailable"}</dd>`}</div>`).join("");
@@ -1365,6 +1372,11 @@ function siteMarkup(website, sportsLandingRequests, sportsDateRangeRequests, spo
           <h3>Sports-business inquiries</h3>
           <p class="cs-site-note">Route-tagged browser activity. Form submissions are not confirmed saved requests.</p>
           <dl class="cs-site-metrics">${sportsMetrics(sportsBusinessRows)}</dl>
+        </section>
+        <section class="cs-sports-requests" data-cs-brand-business-funnel aria-label="Business-page inquiry activity">
+          <h3>Business-page inquiries</h3>
+          <p class="cs-site-note">Brand-page and inquiry-route activity. Form submissions are not confirmed saved requests.</p>
+          <dl class="cs-site-metrics">${sportsMetrics(brandBusinessRows)}</dl>
         </section>
         ${film ? `<dl class="cs-site-metrics cs-sports-requests" aria-label="Elgin Steelers film activity">${sportsMetrics([
           ["Elgin film page views", film.page_views], ["Elgin film booking clicks", film.cta_clicks],

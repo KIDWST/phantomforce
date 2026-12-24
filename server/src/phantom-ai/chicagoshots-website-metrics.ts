@@ -24,7 +24,7 @@ const websiteEventShape=z.object({
   page:z.enum(['/','/sports',elginFilmPage,footballCoveragePage,basketballCoveragePage,'/events','/podcasts','/weddings','/brands','/request']),
   source:z.enum(['direct','instagram','facebook','tiktok','youtube','linkedin','google','bing','email','referral','other']),
   campaign:z.string().max(80).regex(/^[a-zA-Z0-9_-]*$/).default(''),
-  intent:z.literal('sports_business').optional(),
+  intent:z.enum(['sports_business','brand_business']).optional(),
   sports_opening_available: z.literal(true).optional(),
 }).strict();
 
@@ -33,13 +33,17 @@ function validSportsOpeningScope(event: z.output<typeof websiteEventShape>) {
   return event.sports_opening_available === undefined || (event.page === '/' && event.event === 'page_view');
 }
 
-function validSportsBusinessIntent(event: z.output<typeof websiteEventShape>) {
+function validBusinessIntent(event: z.output<typeof websiteEventShape>) {
   if (event.intent === undefined) return true;
+  if (event.intent === 'sports_business') {
+    return (event.page === '/request' && CHICAGOSHOTS_WEBSITE_SIGNALS.includes(event.event as ChicagoShotsWebsiteSignal)) ||
+      (event.page === '/sports' && event.event === 'cta_click');
+  }
   return (event.page === '/request' && CHICAGOSHOTS_WEBSITE_SIGNALS.includes(event.event as ChicagoShotsWebsiteSignal)) ||
-    (event.page === '/sports' && event.event === 'cta_click');
+    (event.page === '/brands' && (event.event === 'page_view' || event.event === 'cta_click'));
 }
 
-const eventSchema = websiteEventShape.refine(validSportsOpeningScope).refine(validSportsBusinessIntent);
+const eventSchema = websiteEventShape.refine(validSportsOpeningScope).refine(validBusinessIntent);
 type WebsiteEvent=z.infer<typeof eventSchema>&{at:string};
 let lock:Promise<unknown>=Promise.resolve();
 const filePath=(override?:string)=>resolve(override||process.env.PHANTOMFORCE_CHICAGOSHOTS_WEBSITE_FILE||defaultFile);
@@ -62,7 +66,7 @@ async function privateDirectory(directory:string){
 }
 const regular=(info:Stats)=>info.isFile()&&!info.isSymbolicLink()&&info.nlink===1&&info.size<=CHICAGOSHOTS_WEBSITE_LIMITS.bytes;
 const stable=(before:Stats,after:Stats)=>regular(after)&&before.dev===after.dev&&before.ino===after.ino&&before.size===after.size&&before.mtimeMs===after.mtimeMs&&before.ctimeMs===after.ctimeMs;
-const storedEventSchema = websiteEventShape.extend({ at: z.string().datetime() }).refine(validSportsOpeningScope);
+const storedEventSchema = websiteEventShape.extend({ at: z.string().datetime() }).refine(validSportsOpeningScope).refine(validBusinessIntent);
 const storedSchema=z.object({version:z.literal(1),events:z.array(storedEventSchema).max(CHICAGOSHOTS_WEBSITE_LIMITS.events)}).strict();
 async function readSnapshot(target:string):Promise<{present:boolean;events:WebsiteEvent[]}>{
   let handle,existed=false;
@@ -159,7 +163,9 @@ export async function websiteMetrics(file?: string, now = new Date(), savedCampa
   const cutoff = source.checkedAt - CHICAGOSHOTS_WEBSITE_LIMITS.calendarDays * dayMs;
   const counts = websiteCounts();
   const sportsBusiness = websiteCounts();
+  const brandBusiness = websiteCounts();
   let sportsBusinessObserved = false;
+  let brandBusinessObserved = false;
   const sportsPage = { page_views: 0, cta_clicks: 0, at_capacity: source.atCapacity };
   const elginFilm = { ...sportsPage };
   const footballCoverage = { ...sportsPage };
@@ -195,6 +201,9 @@ export async function websiteMetrics(file?: string, now = new Date(), savedCampa
     if (event.intent === 'sports_business') {
       sportsBusinessObserved = true;
       sportsBusiness[event.event]++;
+    } else if (event.intent === 'brand_business') {
+      brandBusinessObserved = true;
+      brandBusiness[event.event]++;
     }
     const campaignIds = event.campaign ? idsByCampaignTag.get(event.campaign) : undefined;
     if (campaignIds?.length === 1) {
@@ -248,6 +257,11 @@ export async function websiteMetrics(file?: string, now = new Date(), savedCampa
     sports_business: source.present && sportsBusinessObserved ? {
       page_views: sportsBusiness.page_view, cta_clicks: sportsBusiness.cta_click,
       inquiry_starts: sportsBusiness.inquiry_start, inquiry_submissions: sportsBusiness.inquiry_submit,
+      at_capacity: source.atCapacity,
+    } : null,
+    brand_business: source.present && brandBusinessObserved ? {
+      page_views: brandBusiness.page_view, cta_clicks: brandBusiness.cta_click,
+      inquiry_starts: brandBusiness.inquiry_start, inquiry_submissions: brandBusiness.inquiry_submit,
       at_capacity: source.atCapacity,
     } : null,
     elgin_film: elginFilm.page_views > 0 || elginFilm.cta_clicks > 0 ? elginFilm : null,

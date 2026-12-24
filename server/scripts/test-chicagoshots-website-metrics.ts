@@ -28,7 +28,7 @@ const event = (signal: TestWebsiteEvent = 'page_view') => ({
   id: randomUUID(), session: randomUUID(), event: signal, page: '/', source: 'direct', campaign: '',
 });
 const saved = (at: string, signal?: TestWebsiteEvent) => ({ ...event(signal), at });
-type StoredTestEvent = ReturnType<typeof saved> & { sports_opening_available?: true; intent?: 'sports_business' };
+type StoredTestEvent = ReturnType<typeof saved> & { sports_opening_available?: true; intent?: 'sports_business' | 'brand_business' };
 const document = (events: StoredTestEvent[]) => JSON.stringify({ version: 1, events });
 const app = Fastify();
 const originalOpen = fs.open;
@@ -40,6 +40,7 @@ try {
   assert.equal(missing.source_activity, null);
   assert.equal(missing.sports_page, null, 'No file means Sports page totals were not measured.');
   assert.equal(missing.sports_business, null, 'No file means the sports-business route was not measured.');
+  assert.equal(missing.brand_business, null, 'No file means the business-page route was not measured.');
   assert.equal(missing.sports_opening, null, 'Missing storage does not establish zero opening clicks.');
   assert.equal(missing.elgin_film, null, 'Missing storage does not establish zero Elgin activity.');
   assert.equal(missing.football_coverage, null, 'Missing storage does not establish zero football coverage activity.');
@@ -68,6 +69,7 @@ try {
   assert.deepEqual(empty.source_activity, {});
   assert.deepEqual(empty.sports_page, { page_views: 0, cta_clicks: 0, at_capacity: false });
   assert.equal(empty.sports_business, null, 'An empty journal does not imply a pre-launch route zero.');
+  assert.equal(empty.brand_business, null, 'An empty journal does not imply a pre-launch business-page zero.');
   assert.equal(empty.sports_opening, null, 'An empty journal does not establish opening measurement.');
   assert.equal(empty.elgin_film, null, 'An empty journal does not establish Elgin film activity.');
   assert.equal(empty.football_coverage, null, 'An empty journal does not establish football coverage activity.');
@@ -90,6 +92,25 @@ try {
     'Route intent cannot be attached to unrelated page events.');
   await assert.rejects(recordWebsiteEvent({ ...event(), page: '/sports', event: 'page_view', intent: 'sports_business' }, sportsBusinessFile, at),
     'The sports landing is tagged only for the business CTA click, not every sports page view.');
+
+  const brandBusinessFile = join(dir, 'brand-business.json');
+  const brandBusinessSession = randomUUID();
+  const brandBusinessEvents: StoredTestEvent[] = [
+    { ...saved('2026-12-20T11:00:00.000Z'), page: '/brands', session: brandBusinessSession, intent: 'brand_business' },
+    { ...saved('2026-12-20T11:01:00.000Z', 'cta_click'), page: '/brands', session: brandBusinessSession, intent: 'brand_business' },
+    { ...saved('2026-12-20T11:02:00.000Z'), page: requestPage, session: brandBusinessSession, intent: 'brand_business' },
+    { ...saved('2026-12-20T11:03:00.000Z', 'inquiry_start'), page: requestPage, session: brandBusinessSession, intent: 'brand_business' },
+    { ...saved('2026-12-20T11:04:00.000Z', 'inquiry_submit'), page: requestPage, session: brandBusinessSession, intent: 'brand_business' },
+  ];
+  await writeFile(brandBusinessFile, document(brandBusinessEvents));
+  const brandBusinessMetrics = await websiteMetrics(brandBusinessFile, at);
+  assert.deepEqual(brandBusinessMetrics.brand_business, {
+    page_views: 2, cta_clicks: 1, inquiry_starts: 1, inquiry_submissions: 1, at_capacity: false,
+  }, 'The business-page path measures brand page, inquiry route, CTA, and browser form activity separately from sports leads.');
+  await assert.rejects(recordWebsiteEvent({ ...event(), page: '/sports', intent: 'brand_business' }, brandBusinessFile, at),
+    'Brand-business intent cannot be attached to an unrelated route.');
+  await assert.rejects(recordWebsiteEvent({ ...event('inquiry_submit'), page: '/brands', intent: 'brand_business' }, brandBusinessFile, at),
+    'Brand-page-only intent is limited to observed page views and CTA clicks.');
 
   const firstView = { ...saved('2026-12-19T00:00:00.000Z'), page: '/sports', campaign: 'private_fixture_campaign' };
   const sportsClick = { ...saved('2026-12-03T00:00:00.000Z', 'cta_click'), page: '/sports' };
