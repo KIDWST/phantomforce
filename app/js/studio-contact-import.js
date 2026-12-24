@@ -1,5 +1,5 @@
-import { applyChicagoShotsCrmImport, previewChicagoShotsCrmImport } from "./orgs.js?v=phantom-live-20261223-438";
-import { projectOwnerEscape as escapeHtml } from "./project-owner-client.js?v=phantom-live-20261223-438";
+import { applyChicagoShotsCrmImport, previewChicagoShotsCrmImport } from "./orgs.js?v=phantom-live-20261224-444";
+import { projectOwnerEscape as escapeHtml } from "./project-owner-client.js?v=phantom-live-20261224-444";
 
 function clean(value, limit) {
   return typeof value === "string" ? value.trim().replace(/[\u0000-\u001f\u007f]/gu, " ").replace(/\s+/gu, " ").slice(0, limit) : "";

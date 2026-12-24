@@ -1,6 +1,6 @@
-import { projectCalendarTimeChoices } from "./project-calendar.js?v=phantom-live-20261223-438";
-import { projectOwnerEscape as esc } from "./project-owner-client.js?v=phantom-live-20261223-438";
-import { workspaceCalendarTaskLabel } from "./workspace-calendar-tasks.js?v=phantom-live-20261223-438";
+import { projectCalendarTimeChoices } from "./project-calendar.js?v=phantom-live-20261224-444";
+import { projectOwnerEscape as esc } from "./project-owner-client.js?v=phantom-live-20261224-444";
+import { workspaceCalendarTaskLabel } from "./workspace-calendar-tasks.js?v=phantom-live-20261224-444";
 
 const CHICAGO = "America/Chicago";
 const LOOKAHEAD_DAYS = 5;

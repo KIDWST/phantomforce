@@ -1,4 +1,4 @@
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261223-438";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261224-444";
 
 const TENANT_ID = "client-chicagoshots";
 const PAGE_SIZE = 20;

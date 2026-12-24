@@ -295,6 +295,11 @@ assert.match(studio, /dashboardHeading\(\)[\s\S]*operationsMarkup\(\)[\s\S]*clas
 const studioDashboardMarkup = studio.slice(studio.indexOf("function renderDashboard"), studio.indexOf("function paintWebsiteActivity"));
 assert.match(studioDashboardMarkup, /class="cs-studio cs-studio-home[\s\S]*data-cs-schedule-slot[\s\S]*metricsMarkup\(data\)[\s\S]*data-cs-studio-analytics[\s\S]*<details class="cs-studio-more"[\s\S]*data-cs-priorities-slot[\s\S]*data-cs-project-outcomes-slot[\s\S]*clientWorkMarkup\(data\)[\s\S]*websiteInboxMarkup\(data\)/u,
   "The live calendar, workload, and analytics lead the one-screen overview; detailed work stays available in its overlay.");
+const studioDashboardHeading = studio.slice(studio.indexOf("function dashboardHeading"), studio.indexOf("function productionRecords"));
+assert.match(studioDashboardHeading, /studioState\.status === "ready" && canManageActiveOrg\(\)[\s\S]*data-cs-new-campaign[\s\S]*New campaign/u,
+  "Only an authorized ChicagoShots manager sees the direct campaign entry point when Studio data is ready.");
+assert.match(studio, /on\("\[data-cs-new-campaign\]", "click", \(\) => \{\s*studioState\.showCampaignForm = !studioState\.showCampaignForm;\s*studioState\.moreOpen = true;\s*studioState\.toolsOpen = true;\s*rerender\(\);/u,
+  "The direct campaign entry point opens the existing tools panel and builder without changing the save route.");
 assert.match(css, /workspace-page\[data-workspace-page="chicagoshots"\][\s\S]*overflow:hidden !important[\s\S]*\.cs-studio\.cs-studio-home[\s\S]*grid-template-rows:auto minmax\(0,1fr\) auto auto/u,
   "ChicagoShots Studio fills its viewport without adding a page scroll bar.");
 assert.match(css, /\.cs-studio-more\[open\][\s\S]*position:absolute[\s\S]*overflow:auto/u,
@@ -313,6 +318,7 @@ const opened = [];
 const invalidated = [];
 const studioClicks = new Map();
 let activeWorkspace = "chicagoshots-org-test";
+let activeCanManage = true;
 const nativeReadCalls = [];
 const nativeTestRows = [
   { recordId: "shared-record", state: "connected", access: { read: true }, shareWithWorkspace: true, features: { media: true } },
@@ -337,6 +343,7 @@ const inboxRoot = {
     : null,
   querySelectorAll: (selector) => {
     if (selector === '[data-cs-inbox]') return [inboxRoot.querySelector(selector)];
+    if (selector === '[data-cs-new-campaign]') return [{ addEventListener: (_event, listener) => studioClicks.set("newCampaign", listener) }];
     if (['[data-cs-open-social]', '[data-cs-open-publishing]'].includes(selector)) return [{ addEventListener: (_event, listener) => studioClicks.set(selector, listener) }];
     if (selector === '[data-cs-operation]') return ['clients', 'projects', 'invoices', 'receipts'].map(id => ({
       addEventListener: (_event, listener) => studioClicks.set(id, () => listener({ currentTarget: { dataset: { csOperation: id } } })),
@@ -359,6 +366,7 @@ const environment = createContext({
   inboxRoot,
   opened,
   currentWs: () => activeWorkspace,
+  canManageActiveOrg: () => activeCanManage,
   createFacebookPagesClient: () => nativeClient("facebook"),
   createInstagramClient: () => nativeClient("instagram"),
   invalidateOrgCrmCache: (scope) => invalidated.push(scope),
@@ -372,6 +380,13 @@ const environment = createContext({
 });
 const run = (script) => runInContext(script, environment);
 run(studio.replace(/^import [^\r\n]+\r?\n/gm, "").replace(/^export function /gm, "function "));
+run(`studioState = { status: "ready", workspace: currentWs(), data: {} };`);
+assert.match(run("dashboardHeading()"), /data-cs-new-campaign[\s\S]*New campaign/u,
+  "A ready ChicagoShots manager sees New campaign in the dashboard header.");
+activeCanManage = false;
+assert.doesNotMatch(run("dashboardHeading()"), /data-cs-new-campaign/u,
+  "A non-manager cannot see the campaign-write shortcut.");
+activeCanManage = true;
 run(`
   beginStudioLease(inboxRoot, { openWorkspace: (route) => opened.push(route) });
   const unlinked = { id: "inquiry/1", projectType: "Elite <sports>", eventDate: "2026-12-05", location: "Chicago", status: "new", name: "Test customer" };
@@ -381,6 +396,14 @@ run(`
   studioOpts = { openWorkspace: (route) => opened.push(route), onOpenScheduling: () => opened.push('publish'), onOpenAccounting: section => opened.push('money:' + section) };
   wire(inboxRoot);
 `);
+const rerenderOriginal = run("rerender");
+environment.rerender = () => {};
+run("studioState.showCampaignForm = false; studioState.moreOpen = false; studioState.toolsOpen = false;");
+studioClicks.get("newCampaign")();
+assert.equal(run("studioState.showCampaignForm"), true, "New campaign reveals the existing builder.");
+assert.equal(run("studioState.moreOpen"), true, "New campaign opens the Studio activity panel.");
+assert.equal(run("studioState.toolsOpen"), true, "New campaign opens the production tools section.");
+environment.rerender = rerenderOriginal;
 
 const campaignForSocial = { id: 'campaign-linked', provenance: 'saved_plan', dateLabel: 'Ongoing', name: 'Linked sports campaign', serviceLine: 'Sports', targetOutcome: 'Track a verified social handoff.', channels: ['Instagram'], attributionTag: 'linked-sports', deliverables: [], outcomes: {} };
 run(`studioState = { status: 'ready', workspace: currentWs(), data: { campaigns: [${JSON.stringify(campaignForSocial)}], metricool: { submissions: [{ campaignId: 'campaign-linked', targets: [{ network: 'instagram', state: 'scheduled', publication: { status: 'PUBLISHED', publicUrl: 'https://evil.invalid/not-a-post' } }] }] } } };`);

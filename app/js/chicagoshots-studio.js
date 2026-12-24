@@ -1,20 +1,20 @@
-import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261223-438";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261223-438";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261223-438";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261222-431";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261222-431";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261223-438";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261223-440";
-import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261223-438";
-import { mountChicagoShotsProjectOutcomes, checkedStudioPaidCampaignOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261223-438";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261223-438";
-import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261223-438";
-import { createFacebookPagesClient } from "./facebook-pages-client.js?v=phantom-live-20261223-438";
-import { createInstagramClient } from "./instagram-client.js?v=phantom-live-20261223-438";
-import { metricoolVideoValue } from "./metricool-video-library.js?v=phantom-live-20261223-438";
-import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261223-438";
-import { readChicagoShotsMetricoolPerformance } from "./chicagoshots-metricool-performance.js?v=phantom-live-20261223-438";
-import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261223-438";
+import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261224-444";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261224-444";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261224-444";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261224-444";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261224-444";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261224-444";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261224-444";
+import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261224-444";
+import { mountChicagoShotsProjectOutcomes, checkedStudioPaidCampaignOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261224-444";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261224-444";
+import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261224-444";
+import { createFacebookPagesClient } from "./facebook-pages-client.js?v=phantom-live-20261224-444";
+import { createInstagramClient } from "./instagram-client.js?v=phantom-live-20261224-444";
+import { metricoolVideoValue } from "./metricool-video-library.js?v=phantom-live-20261224-444";
+import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261224-444";
+import { readChicagoShotsMetricoolPerformance } from "./chicagoshots-metricool-performance.js?v=phantom-live-20261224-444";
+import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261224-444";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -817,11 +817,13 @@ async function updateCampaignContactOutcome(form) {
 function dashboardHeading() {
   const showSchedule = studioLease?.workspace === TENANT_ID && Boolean(studioLease.token);
   const loading = studioState.status === "loading";
+  const mayCreateCampaign = studioState.status === "ready" && canManageActiveOrg();
   return `<header class="cs-dashboard-heading">
     <div><p class="cs-eyebrow">CHICAGOSHOTS</p><h1>Studio</h1></div>
     <div class="cs-dashboard-actions">
       ${showSchedule ? "" : '<button type="button" class="cs-button" data-open-ws="business-calendar">Calendar</button>'}
       <button type="button" class="cs-button" data-open-ws="analytics">Analytics</button>
+      ${mayCreateCampaign ? `<button type="button" class="cs-button cs-button-primary" data-cs-new-campaign aria-expanded="${studioState.showCampaignForm ? "true" : "false"}">${studioState.showCampaignForm ? "Close campaign builder" : "New campaign"}</button>` : ""}
       <button type="button" class="cs-button" data-cs-refresh ${loading ? "disabled" : ""}>${loading ? "Refreshing…" : "Refresh dashboard"}</button>
     </div>
   </header>`;
@@ -1521,6 +1523,8 @@ function wire(root) {
   on("[data-cs-studio-more]", "toggle", ({ currentTarget }) => { studioState.moreOpen = currentTarget.open; });
   on("[data-cs-new-campaign]", "click", () => {
     studioState.showCampaignForm = !studioState.showCampaignForm;
+    studioState.moreOpen = true;
+    studioState.toolsOpen = true;
     rerender();
   });
   on("[data-cs-cancel-campaign]", "click", () => {
