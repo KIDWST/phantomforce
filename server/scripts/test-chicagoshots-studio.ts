@@ -256,6 +256,33 @@ try {
     /180 characters or less/u,
   );
   assert.equal((await listChicagoShotsCampaigns(campaignFile)).length, 7, "An exact-link campaign is persisted once beside existing engines.");
+  const businessDiscoveryCampaign = await createChicagoShotsCampaign({
+    name: "BUILT Human Performance buyer discovery",
+    template: "business_discovery",
+    targetOutcome: "Validate a recurring membership growth need and its buyer-confirmed baseline.",
+    attributionTag: "built-growth-validation-20261224",
+    actor: "test-operator",
+    root: campaignFile,
+  });
+  assert.equal(businessDiscoveryCampaign.serviceLine, "Business buyer discovery");
+  assert.deepEqual(businessDiscoveryCampaign.channels, ["Email", "Website"]);
+  assert.deepEqual(businessDiscoveryCampaign.deliverables.map(row => row.name), [
+    "Verify business and decision-maker",
+    "Share relevant ChicagoShots work",
+    "Record buyer-stated need and baseline",
+    "Confirm buying route, workaround, and timing",
+    "Track inquiry and next step",
+  ]);
+  await updateChicagoShotsCampaignContacts({
+    campaignId: businessDiscoveryCampaign.id, expectedContactIds: [], contactIds: ["crm-built-buyer-1"], actor: "test-operator", root: campaignFile,
+  });
+  const businessBuyerReply = await recordChicagoShotsCampaignEmailProviderOutcome({
+    contactId: "crm-built-buyer-1", eventId: "evt-built-buyer-reply-1", eventType: "replied", actor: "provider:gmail", root: campaignFile,
+  });
+  assert.equal(businessBuyerReply.state, "synchronized");
+  assert.equal(businessBuyerReply.campaign?.serviceLine, "Business buyer discovery");
+  assert.equal(businessBuyerReply.campaign?.contactOutcomes?.find(row => row.contactId === "crm-built-buyer-1")?.status, "replied");
+  assert.equal(businessBuyerReply.campaign?.contactOutcomes?.find(row => row.contactId === "crm-built-buyer-1")?.source, "verified_email_event");
   await updateChicagoShotsCampaignContacts({
     campaignId: outreachCampaign.id, expectedContactIds: [], contactIds: ["crm-school-1"], actor: "test-operator", root: campaignFile,
   });
@@ -348,6 +375,17 @@ try {
       status: "new",
       type: "prospect",
       notes: "Private test note must not be returned.",
+      crmStage: "Prospect",
+    },
+  });
+  const businessContact = await prisma.contact.create({
+    data: {
+      orgId: tenantId,
+      name: "Shane Gomez",
+      email: "shane@builthumanperformance.example.test",
+      organization: "BUILT Human Performance",
+      status: "new",
+      type: "prospect",
       crmStage: "Prospect",
     },
   });
@@ -486,6 +524,39 @@ try {
     assert.equal(crossTenantContact.statusCode, 400, "Contacts from another tenant cannot be linked to a ChicagoShots campaign.");
     const staleContactWrite = await saveContacts([], []);
     assert.equal(staleContactWrite.statusCode, 409, "A stale CRM contact form cannot silently overwrite a newer link.");
+
+    const businessDiscoveryResponse = await app.inject({
+      method: "POST",
+      url: "/phantom-ai/ops/chicagoshots/campaigns",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      payload: JSON.stringify({
+        name: "BUILT Human Performance buyer discovery",
+        template: "business_discovery",
+        target_outcome: "Validate a recurring membership growth need and its buyer-confirmed baseline.",
+        attribution_tag: "cs-built-business-discovery-2027",
+      }),
+    });
+    assert.equal(businessDiscoveryResponse.statusCode, 201);
+    const businessDiscovery = JSON.parse(businessDiscoveryResponse.payload) as { campaign: { id: string; serviceLine: string; channels: string[]; deliverables: Array<{ name: string }>; contactIds?: string[] } };
+    assert.equal(businessDiscovery.campaign.serviceLine, "Business buyer discovery");
+    assert.deepEqual(businessDiscovery.campaign.channels, ["Email", "Website"]);
+    const linkBusinessContact = await app.inject({
+      method: "PATCH",
+      url: `/phantom-ai/ops/chicagoshots/campaigns/${encodeURIComponent(businessDiscovery.campaign.id)}/contacts`,
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      payload: JSON.stringify({ contact_ids: [businessContact.id], expected_contact_ids: [] }),
+    });
+    assert.equal(linkBusinessContact.statusCode, 200);
+    assert.deepEqual((JSON.parse(linkBusinessContact.payload) as { campaign: { contactIds?: string[] } }).campaign.contactIds, [businessContact.id]);
+    const businessBuyerOutcome = await app.inject({
+      method: "PATCH",
+      url: `/phantom-ai/ops/chicagoshots/campaigns/${encodeURIComponent(businessDiscovery.campaign.id)}/contacts/${encodeURIComponent(businessContact.id)}/outcome`,
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      payload: JSON.stringify({ status: "draft_ready", expected_status: null }),
+    });
+    assert.equal(businessBuyerOutcome.statusCode, 200);
+    assert.equal((JSON.parse(businessBuyerOutcome.payload) as { external_send: boolean }).external_send, false,
+      "A business-discovery status update never sends an email.");
 
     const linkedPublicInquiry = await app.inject({
       method: "POST",

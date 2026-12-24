@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-12-23",
+  "lastUpdated": "2026-12-24",
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
@@ -7378,21 +7378,21 @@
         },
         {
           "file": "server/src/phantom-ai/chicagoshots-campaign-store.ts",
-          "pattern": "outreach:[\\s\\S]*Athletics buyer outreach[\\s\\S]*channels: \\[\"Email\"\\]",
-          "description": "Athletics prospecting uses its own email-only saved campaign workflow."
+          "pattern": "outreach:[\\s\\S]*Athletics buyer outreach[\\s\\S]*channels: \\[\"Email\"\\][\\s\\S]*business_discovery: \\{ serviceLine: \"Business buyer discovery\", channels: \\[\"Email\", \"Website\"\\]",
+          "description": "Athletics prospecting and general business-buyer discovery retain distinct saved campaign workflows."
         },
         {
           "file": "app/js/chicagoshots-studio.js",
-          "pattern": "campaign\\.serviceLine === \"Sports \\+ athletes\" \\|\\| campaign\\.serviceLine === \"Athletics buyer outreach\"[\\s\\S]*isBuyerOutreach \\? '' :",
-          "description": "Outreach links to the sports portfolio while email-only campaign cards omit social publishing."
+          "pattern": "campaign\\.serviceLine === \"Sports \\+ athletes\" \\|\\| isBuyerOutreachCampaign\\(campaign\\)[\\s\\S]*isBuyerOutreach \\? '' :",
+          "description": "Sports and buyer-discovery links lead to the sports portfolio while email-only campaign cards omit social publishing."
         }
       ]
     },
     {
       "id": "chicagoshots-outreach-crm-contact-links",
       "status": "active",
-      "title": "ChicagoShots athletics outreach links only to same-tenant CRM buyers",
-      "ownerDecision": "A school outreach plan must connect to the actual ChicagoShots CRM contacts and remain traceable to later project work.",
+      "title": "ChicagoShots buyer outreach links only to same-tenant CRM buyers",
+      "ownerDecision": "A buyer outreach plan must connect to actual ChicagoShots CRM contacts and remain traceable to later project work.",
       "requiredPatterns": [
         {
           "file": "server/src/index.ts",
@@ -7406,8 +7406,8 @@
         },
         {
           "file": "server/src/phantom-ai/chicagoshots-campaign-store.ts",
-          "pattern": "contactLinkHistory[\\s\\S]*fromContactIds[\\s\\S]*toContactIds[\\s\\S]*campaign.serviceLine !== \"Athletics buyer outreach\"",
-          "description": "Contact changes are concurrency checked and auditable, and only saved athletics outreach plans accept buyer links."
+          "pattern": "contactLinkHistory[\\s\\S]*fromContactIds[\\s\\S]*toContactIds[\\s\\S]*!isBuyerOutreachCampaign\\(campaign\\)",
+          "description": "Contact changes are concurrency checked and auditable, and only saved buyer outreach plans accept buyer links."
         },
         {
           "file": "app/js/chicagoshots-studio.js",
@@ -7420,7 +7420,7 @@
       "id": "chicagoshots-outreach-buyer-outcomes",
       "status": "active",
       "title": "ChicagoShots outreach distinguishes provider-verified buyer outcomes from owner notes",
-      "ownerDecision": "Keep a simple progress trail from a linked school buyer through replies and qualification. A signed provider event may confirm sent, bounced, or replied only when exactly one saved athletics plan links the CRM contact; owner-entered statuses remain visibly owner-entered and paid work still requires project and invoice evidence.",
+      "ownerDecision": "Keep a simple progress trail from a linked buyer through replies and qualification. A signed provider event may confirm sent, bounced, or replied only when exactly one saved buyer outreach plan links the CRM contact; owner-entered statuses remain visibly owner-entered and paid work still requires project and invoice evidence.",
       "requiredPatterns": [
         {
           "file": "server/src/phantom-ai/chicagoshots-campaign-store.ts",

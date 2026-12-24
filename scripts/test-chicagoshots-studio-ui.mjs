@@ -231,8 +231,8 @@ assert.equal(chicagoShotsMetricoolPostSnapshot({ ...youtubePost, publication: { 
 assert.match(css, /\.cs-metricool-live[\s\S]*#ee3348/u);
 assert.match(studio, /openTab\.v1", "publish"/u);
 assert.match(studio, /copyCampaignLink[\s\S]*buildChicagoShotsCampaignLink[\s\S]*data-cs-copy-campaign/u);
-assert.match(studio, /campaign\.serviceLine === "Sports \+ athletes" \|\| campaign\.serviceLine === "Athletics buyer outreach" \? "sports" : "home"/u,
-  "Saved sports and athletics outreach plans link to the sports portfolio while other plans keep the homepage destination.");
+assert.match(studio, /campaign\.serviceLine === "Sports \+ athletes" \|\| isBuyerOutreachCampaign\(campaign\) \? "sports" : "home"/u,
+  "Saved sports and buyer-discovery plans link to the sports portfolio while other plans keep the homepage destination.");
 assert.match(studio, /data-cs-link-source[\s\S]*Copy tracked link/u);
 assert.match(studio, /Save campaign to create a tracked link/u);
 assert.match(css, /\.cs-attribution-row select/u);
@@ -248,8 +248,10 @@ assert.doesNotMatch(studio, /popup\.opener = null|social-oauth\/start/u, "Studio
 assert.match(studio, /content\/assets\/\$\{encodeURIComponent\(id\)\}\/thumbnail/u);
 assert.match(studio, /local-assets\/refresh[\s\S]*Rescan camera folder/u);
 assert.match(studio, /class="cs-eyebrow">CAMPAIGNS[\s\S]*Plans & outcomes/u);
-assert.match(studio, /data-cs-new-campaign[\s\S]*Campaign blueprint[\s\S]*Sports \+ athletes[\s\S]*Athletics buyer outreach/u);
-assert.match(studio, /const isBuyerOutreach = campaign\.serviceLine === "Athletics buyer outreach"/u);
+assert.match(studio, /data-cs-new-campaign[\s\S]*Campaign blueprint[\s\S]*Sports \+ athletes[\s\S]*Athletics buyer outreach[\s\S]*Business buyer discovery/u);
+assert.match(studio, /const isBuyerOutreach = isBuyerOutreachCampaign\(campaign\)/u);
+assert.match(studio, /Select the CRM contacts tied to this outreach\./u,
+  "Buyer-discovery plans use generic CRM contact language rather than school-only labels.");
 assert.match(studio, /isBuyerOutreach \? '' : `<button type="button" data-cs-publish-campaign/u,
   "Email outreach plans do not offer social publishing actions.");
 assert.match(studio, /data-cs-campaign-form[\s\S]*name="attribution_tag"[\s\S]*exact utm_campaign value[\s\S]*Create campaign engine/u);

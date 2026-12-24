@@ -43,9 +43,14 @@ const moduleDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(moduleDir, "../../..");
 const defaultPath = resolve(repoRoot, "server/.local/chicagoshots-campaigns/campaigns.json");
 const INTERNAL_STATUSES = new Set<ChicagoShotsCampaignDeliverableStatus>(["planned", "in_progress", "ready_for_review"]);
-const CAMPAIGN_TEMPLATES = new Set(["wedding", "conference", "podcast", "sports", "brand", "outreach", "custom"]);
+const CAMPAIGN_TEMPLATES = new Set(["wedding", "conference", "podcast", "sports", "brand", "outreach", "business_discovery", "custom"]);
 const OUTREACH_CONTACT_STATUSES = new Set<ChicagoShotsOutreachContactStatus>(CHICAGOSHOT_OUTREACH_CONTACT_STATUSES);
+const BUYER_OUTREACH_SERVICE_LINES = new Set(["Athletics buyer outreach", "Business buyer discovery"]);
 let lock: Promise<unknown> = Promise.resolve();
+
+function isBuyerOutreachCampaign(campaign: Pick<ChicagoShotsCampaign, "serviceLine">) {
+  return BUYER_OUTREACH_SERVICE_LINES.has(campaign.serviceLine);
+}
 
 function storePath(override?: string) {
   return resolve(override || process.env.PHANTOMFORCE_CHICAGOSHOTS_CAMPAIGN_FILE || defaultPath);
@@ -73,6 +78,7 @@ function templateDefinition(template: string) {
     podcast: { serviceLine: "Podcast + expert series", channels: ["Podcast", "YouTube", "Instagram", "LinkedIn"], deliverables: ["Episode production brief", "Master episode", "Short-form clip batch", "Thumbnail system", "Release calendar", "Monthly growth report"] },
     sports: { serviceLine: "Sports + athletes", channels: ["Instagram", "TikTok", "YouTube", "Website"], deliverables: ["Game-day capture plan", "Game or season recap", "Athlete feature set", "Vertical highlight batch", "Sponsor asset package", "Performance + inquiry report"] },
     outreach: { serviceLine: "Athletics buyer outreach", channels: ["Email"], deliverables: ["Verify school athletics contacts", "Share sports portfolio", "Record buyer responses", "Confirm recurring need and buying path", "Track qualified inquiries"] },
+    business_discovery: { serviceLine: "Business buyer discovery", channels: ["Email", "Website"], deliverables: ["Verify business and decision-maker", "Share relevant ChicagoShots work", "Record buyer-stated need and baseline", "Confirm buying route, workaround, and timing", "Track inquiry and next step"] },
     brand: { serviceLine: "Brand + business content", channels: ["LinkedIn", "Instagram", "YouTube", "Website"], deliverables: ["Audience + outcome brief", "Hero brand film", "Social cutdown batch", "Thumbnail + still set", "Release calendar", "Performance + inquiry report"] },
     custom: { serviceLine: "Custom media campaign", channels: ["Instagram", "YouTube", "Website"], deliverables: ["Campaign brief", "Capture plan", "Master edit", "Social cutdown batch", "Approval package", "Outcome report"] },
   };
@@ -262,8 +268,8 @@ export async function updateChicagoShotsCampaignContacts(input: {
     if (seedCampaigns().some((starter) => starter.id === campaign.id)) {
       throw Object.assign(new Error("Starter templates cannot be linked to CRM contacts. Create a saved campaign first."), { statusCode: 409 });
     }
-    if (campaign.serviceLine !== "Athletics buyer outreach") {
-      throw Object.assign(new Error("CRM buyer contacts can only be attached to athletics outreach plans."), { statusCode: 409 });
+    if (!isBuyerOutreachCampaign(campaign)) {
+      throw Object.assign(new Error("CRM buyer contacts can only be attached to buyer outreach plans."), { statusCode: 409 });
     }
     const previous = normalizedContactIds(campaign.contactIds);
     if (JSON.stringify(previous) !== JSON.stringify(expectedContactIds)) {
@@ -310,8 +316,8 @@ export async function updateChicagoShotsCampaignContactOutcome(input: {
     if (seedCampaigns().some((starter) => starter.id === campaign.id)) {
       throw Object.assign(new Error("Starter templates cannot track CRM buyer outcomes. Create a saved campaign first."), { statusCode: 409 });
     }
-    if (campaign.serviceLine !== "Athletics buyer outreach") {
-      throw Object.assign(new Error("CRM buyer outcomes can only be recorded on athletics outreach plans."), { statusCode: 409 });
+    if (!isBuyerOutreachCampaign(campaign)) {
+      throw Object.assign(new Error("CRM buyer outcomes can only be recorded on buyer outreach plans."), { statusCode: 409 });
     }
     if (!normalizedContactIds(campaign.contactIds).includes(contactId)) {
       throw Object.assign(new Error("Link this ChicagoShots CRM contact to the outreach plan before tracking its status."), { statusCode: 409 });
@@ -373,7 +379,7 @@ export async function recordChicagoShotsCampaignEmailProviderOutcome(input: {
     const document = await readDocument(input.root);
     const matches = document.campaigns.filter((campaign) =>
       !seedCampaigns().some((starter) => starter.id === campaign.id)
-      && campaign.serviceLine === "Athletics buyer outreach"
+      && isBuyerOutreachCampaign(campaign)
       && normalizedContactIds(campaign.contactIds).includes(contactId));
     if (matches.length === 0) return { state: "not_linked" as const, changed: false };
     if (matches.length > 1) return { state: "ambiguous" as const, changed: false };
