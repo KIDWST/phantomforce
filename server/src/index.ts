@@ -21,6 +21,7 @@ import { readClientBusinessHistory } from "./business-workspaces/client-business
 import { registerChicagoShotsStudioPrioritiesRoute, registerChicagoShotsUnbilledProjectsRoute } from "./business-workspaces/studio-priorities.js";
 import { readChicagoShotsProjectFinances } from "./business-workspaces/chicagoshots-project-finances.js";
 import { buildChicagoShotsProjectCampaignView } from "./business-workspaces/chicagoshots-project-campaign-view.js";
+import { buildChicagoShotsInquiryCampaignResolver } from "./business-workspaces/chicagoshots-inquiry-attribution.js";
 import { readChicagoShotsProjectAccountingExport } from "./business-workspaces/chicagoshots-project-accounting-export.js";
 import { readChicagoShotsJobFinanceReport } from "./business-workspaces/chicagoshots-job-finance-report.js";
 import { registerChicagoShotsBillingActivityRoutes } from "./business-workspaces/chicagoshots-billing-activity.js";
@@ -10296,6 +10297,7 @@ app.get("/phantom-ai/ops/chicagoshots/studio", {onSend:async(request,reply,paylo
       loadLocalAssetIndex(false),
       listChicagoShotsCampaigns(),
     ]);
+    const resolveInquiryCampaignId = buildChicagoShotsInquiryCampaignResolver(campaigns);
     const localAssets = visibleLocalAssets(localAssetIndex);
     const publicationCounts = publications.reduce<Record<string, number>>((counts, publication) => {
       counts[publication.status] = (counts[publication.status] || 0) + 1;
@@ -10364,11 +10366,12 @@ app.get("/phantom-ai/ops/chicagoshots/studio", {onSend:async(request,reply,paylo
         can_add_to_crm: Boolean(inquiryManager && prisma && getPaywallDecision(session).canWrite),
         recent: recentInquiries.map((inquiry) => ({
           ...inquiry,
+          attribution: { ...inquiry.attribution, campaignId: resolveInquiryCampaignId(inquiry) },
           crm_contact_id: inquiryContacts?.get(inquiry.id)?.contactId ?? null,
         })),
       },
       campaigns: campaigns.map((campaign) => {
-        const attributedInquiries = inquiries.filter((inquiry) => inquiry.attribution?.campaignId === campaign.id);
+        const attributedInquiries = inquiries.filter((inquiry) => resolveInquiryCampaignId(inquiry) === campaign.id);
         const attributedPublications = publicationsByCampaign.get(campaign.id) || [];
         return {
           ...campaign,

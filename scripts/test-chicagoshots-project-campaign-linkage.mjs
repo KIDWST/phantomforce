@@ -67,4 +67,36 @@ assert.ok(!otherProject.campaigns.some(row => row.id === "ambiguous-campaign"),
   "Ambiguous campaign evidence is not attributed to a second project either.");
 assert.equal(otherProject.linkConflicts[0]?.id, "ambiguous-campaign");
 
-console.log(JSON.stringify({ ok: true, suite: "chicagoshots-project-campaign-linkage", checks: 13 }));
+const tagCampaign = { ...campaign("tag-campaign", projectId), attributionTag: "exact-business-tag" };
+const tagLinked = buildChicagoShotsProjectCampaignView({
+  projectId,
+  projectIds: [projectId],
+  campaigns: [tagCampaign],
+  assets: [],
+  publications: [],
+  inquiries: [
+    { id: "late-plan-inquiry", attribution: { campaignId: null, campaignTag: "exact-business-tag", utmCampaign: "exact-business-tag" } },
+    { id: "utm-only-inquiry", attribution: { campaignId: null, campaignTag: "", utmCampaign: "exact-business-tag" } },
+    { id: "direct-inquiry", attribution: { campaignId: "tag-campaign", campaignTag: "old-tag", utmCampaign: "conflicting-tag" } },
+    { id: "mismatched-tags-inquiry", attribution: { campaignId: null, campaignTag: "exact-business-tag", utmCampaign: "different-tag" } },
+  ],
+});
+assert.equal(tagLinked.campaigns[0]?.evidence.recentAttributedInquiries, 3,
+  "Exact saved campaign tags reconnect older inquiries and retain direct-ID links, but conflicting tags remain unattributed.");
+
+const duplicateTag = buildChicagoShotsProjectCampaignView({
+  projectId,
+  projectIds: [projectId],
+  campaigns: [
+    { ...campaign("duplicate-tag-a", projectId), attributionTag: "duplicate-tag" },
+    { ...campaign("duplicate-tag-b", projectId), attributionTag: "duplicate-tag" },
+    { ...campaign("starter-with-tag", projectId, "starter_template"), attributionTag: "duplicate-tag" },
+  ],
+  assets: [],
+  publications: [],
+  inquiries: [{ id: "ambiguous-tag-inquiry", attribution: { campaignId: null, campaignTag: "duplicate-tag", utmCampaign: "duplicate-tag" } }],
+});
+assert.ok(duplicateTag.campaigns.every(row => row.evidence.recentAttributedInquiries === 0),
+  "Duplicate saved tags and starter templates never receive inferred inquiry attribution.");
+
+console.log(JSON.stringify({ ok: true, suite: "chicagoshots-project-campaign-linkage", checks: 15 }));

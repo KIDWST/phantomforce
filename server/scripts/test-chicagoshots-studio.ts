@@ -525,6 +525,29 @@ try {
     const staleContactWrite = await saveContacts([], []);
     assert.equal(staleContactWrite.statusCode, 409, "A stale CRM contact form cannot silently overwrite a newer link.");
 
+    const lateBusinessCampaignTag = "cs-built-business-discovery-2027";
+    const latePlanInquiry = await app.inject({
+      method: "POST",
+      url: "/api/public/chicagoshots/inquiries",
+      headers: { "Content-Type": "application/json", Origin: "https://chicagoshots.com" },
+      payload: JSON.stringify({
+        idempotency_key: "late-business-campaign-inquiry-123",
+        name: "Morgan Example",
+        email: "morgan@example.com",
+        project_type: "Business marketing",
+        location: "Naperville",
+        message: "I would like to talk about recurring marketing support.",
+        campaign_tag: lateBusinessCampaignTag,
+        utm_source: "email",
+        utm_medium: "outreach",
+        utm_campaign: lateBusinessCampaignTag,
+        landing_url: `https://chicagoshots.com/?pf_campaign=${encodeURIComponent(lateBusinessCampaignTag)}&utm_campaign=${encodeURIComponent(lateBusinessCampaignTag)}#contact`,
+        started_at: Date.now() - 2_000,
+      }),
+    });
+    assert.equal(latePlanInquiry.statusCode, 201);
+    const latePlanInquiryId = (JSON.parse(latePlanInquiry.payload) as { inquiry_id: string }).inquiry_id;
+
     const businessDiscoveryResponse = await app.inject({
       method: "POST",
       url: "/phantom-ai/ops/chicagoshots/campaigns",
@@ -533,7 +556,7 @@ try {
         name: "BUILT Human Performance buyer discovery",
         template: "business_discovery",
         target_outcome: "Validate a recurring membership growth need and its buyer-confirmed baseline.",
-        attribution_tag: "cs-built-business-discovery-2027",
+        attribution_tag: lateBusinessCampaignTag,
       }),
     });
     assert.equal(businessDiscoveryResponse.statusCode, 201);
@@ -584,10 +607,17 @@ try {
       headers: { Authorization: `Bearer ${token}` },
     });
     assert.equal(linkedStudio.statusCode, 200);
-    const linkedStudioBody = JSON.parse(linkedStudio.payload) as { inquiries: { total: number }; campaigns: Array<{ id: string; outcomes: { inquiries_total: number } }> };
-    assert.equal(linkedStudioBody.inquiries.total, 2);
+    const linkedStudioBody = JSON.parse(linkedStudio.payload) as {
+      inquiries: { total: number; recent: Array<{ id: string; attribution: { campaignId: string | null } }> };
+      campaigns: Array<{ id: string; outcomes: { inquiries_total: number } }>;
+    };
+    assert.equal(linkedStudioBody.inquiries.total, 3);
     assert.equal(linkedStudioBody.campaigns.find((campaign) => campaign.id === campaignCreateBody.campaign.id)?.outcomes.inquiries_total, 1,
       "Studio joins a tracked inquiry back to the saved campaign using the exact existing UTM value.");
+    assert.equal(linkedStudioBody.campaigns.find((campaign) => campaign.id === businessDiscovery.campaign.id)?.outcomes.inquiries_total, 1,
+      "Studio reattaches an inquiry submitted before the matching business-discovery plan was saved.");
+    assert.equal(linkedStudioBody.inquiries.recent.find((inquiry) => inquiry.id === latePlanInquiryId)?.attribution.campaignId, businessDiscovery.campaign.id,
+      "The Studio inquiry list exposes its exact tag-resolved saved campaign ID.");
 
     const campaignAsset = await app.inject({
       method: "POST",

@@ -1,9 +1,10 @@
 import type { ContentPublication } from "../content/content-publication-store.js";
 import type { ContentAssetRecord } from "../phantom-ai/content-asset-storage.js";
 import type { ChicagoShotsCampaign } from "../phantom-ai/chicagoshots-campaign-store.js";
+import { buildChicagoShotsInquiryCampaignResolver } from "./chicagoshots-inquiry-attribution.js";
 
 type SavedCampaign = ChicagoShotsCampaign & { provenance: "starter_template" | "saved_plan" };
-type InquiryAttribution = { attribution?: { campaignId?: string | null } | null };
+type InquiryAttribution = { attribution?: { campaignId?: string | null; campaignTag?: string; utmCampaign?: string } | null };
 
 /** Resolve the project link through saved campaign, media, or publication evidence. */
 export function buildChicagoShotsProjectCampaignView(options: {
@@ -16,6 +17,7 @@ export function buildChicagoShotsProjectCampaignView(options: {
 }) {
   const { projectId, projectIds, campaigns, assets, publications, inquiries } = options;
   const knownProjects = new Set(projectIds);
+  const resolveInquiryCampaignId = buildChicagoShotsInquiryCampaignResolver(campaigns);
   const evidenceProjectsByCampaign = new Map<string, Set<string>>();
   function addEvidence(campaignId: string | null | undefined, evidenceProjectId: string | null | undefined) {
     if (!campaignId || !evidenceProjectId || !knownProjects.has(evidenceProjectId)) return;
@@ -55,7 +57,7 @@ export function buildChicagoShotsProjectCampaignView(options: {
       },
       evidence: {
         mediaAssets: campaignAssets.length,
-        recentAttributedInquiries: inquiries.filter(inquiry => inquiry.attribution?.campaignId === campaign.id).length,
+        recentAttributedInquiries: inquiries.filter(inquiry => resolveInquiryCampaignId(inquiry) === campaign.id).length,
         publicationRecords: campaignPublications.length,
         verifiedPublications: campaignPublications.filter(publication =>
           publication.channelResults.some(result => result.status === "published")).length,
