@@ -1309,7 +1309,17 @@ function siteMarkup(website, sportsLandingRequests, sportsDateRangeRequests, spo
       && measuredCount(row.cta_clicks) && row.cta_clicks <= website.cta_clicks
       && typeof row.at_capacity === "boolean" && (row.page_views > 0 || row.cta_clicks > 0) ? row : null;
   };
+  const observedFunnel = (key) => {
+    const row = available && studioState.status !== "loading" ? website[key] : null;
+    return measuredCount(row?.page_views) && row.page_views <= website.page_views
+      && measuredCount(row.cta_clicks) && row.cta_clicks <= website.cta_clicks
+      && measuredCount(row.inquiry_starts) && row.inquiry_starts <= website.inquiry_starts
+      && measuredCount(row.inquiry_submissions) && row.inquiry_submissions <= website.inquiry_submissions
+      && typeof row.at_capacity === "boolean"
+      && (row.page_views > 0 || row.cta_clicks > 0 || row.inquiry_starts > 0 || row.inquiry_submissions > 0) ? row : null;
+  };
   const film = observedPage("elgin_film");
+  const sportsBusiness = observedFunnel("sports_business");
   const coverage = [
     { label: "Football", key: "football", browser: observedPage("football_coverage"), requests: footballCoverageLandingRequests },
     { label: "Basketball", key: "basketball", browser: observedPage("basketball_coverage"), requests: basketballCoverageLandingRequests },
@@ -1330,6 +1340,12 @@ function siteMarkup(website, sportsLandingRequests, sportsDateRangeRequests, spo
     ["Sports requests with a date range", sportsDateRangeRequests],
     ["League or tournament requests", sportsMultiDateRequests],
   ];
+  const sportsBusinessRows = [
+    ["Route page views", sportsBusiness?.page_views, "Awaiting tagged route activity"],
+    ["Sports-page CTA clicks", sportsBusiness?.cta_clicks, "Awaiting tagged route activity"],
+    ["Forms started", sportsBusiness?.inquiry_starts, "Awaiting tagged route activity"],
+    ["Browser form submissions", sportsBusiness?.inquiry_submissions, "Awaiting tagged route activity"],
+  ];
   const sportsMetrics = (rows) => rows.map(([label, value, status]) =>
     `<div><dt>${label}</dt>${measuredCount(value) ? `<dd>${displayCount(value)}</dd>`
       : `<dd data-unavailable>${studioState.status === "loading" ? "Checking…" : status || "Unavailable"}</dd>`}</div>`).join("");
@@ -1345,6 +1361,11 @@ function siteMarkup(website, sportsLandingRequests, sportsDateRangeRequests, spo
         <h3 id="cs-sports-activity-title">Sports coverage</h3>
         <dl class="cs-site-metrics cs-sports-metrics" aria-label="Sports website activity">${sportsMetrics(sportsTraffic)}</dl>
         <dl class="cs-site-metrics cs-sports-metrics cs-sports-requests" aria-label="Saved sports requests">${sportsMetrics(sportsRequests)}</dl>
+        <section class="cs-sports-requests" data-cs-sports-business-funnel aria-label="Sports-business inquiry activity">
+          <h3>Sports-business inquiries</h3>
+          <p class="cs-site-note">Route-tagged browser activity. Form submissions are not confirmed saved requests.</p>
+          <dl class="cs-site-metrics">${sportsMetrics(sportsBusinessRows)}</dl>
+        </section>
         ${film ? `<dl class="cs-site-metrics cs-sports-requests" aria-label="Elgin Steelers film activity">${sportsMetrics([
           ["Elgin film page views", film.page_views], ["Elgin film booking clicks", film.cta_clicks],
         ])}</dl>` : ""}
@@ -1352,7 +1373,7 @@ function siteMarkup(website, sportsLandingRequests, sportsDateRangeRequests, spo
           [`${label} page views`, browser?.page_views], [`${label} booking link clicks`, browser?.cta_clicks],
           [`Saved requests from ${label} landing`, requests],
         ])}</dl>`).join("")}
-        ${page?.at_capacity === true || (openingMeasured && opening.at_capacity) || film?.at_capacity || coverage.some(({ browser }) => browser?.at_capacity)
+        ${page?.at_capacity === true || (openingMeasured && opening.at_capacity) || sportsBusiness?.at_capacity || film?.at_capacity || coverage.some(({ browser }) => browser?.at_capacity)
           ? '<p class="cs-site-note">Saved website event limit reached. Browser counts may be incomplete.</p>' : ""}
       </section>
       ${available ? `<div data-cs-website-activity-slot></div>

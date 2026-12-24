@@ -15,7 +15,7 @@ import { createChicagoShotsCampaign } from '../src/phantom-ai/chicagoshots-campa
 const base = resolve(tmpdir());
 const dir = await mkdtemp(join(base, 'cs-metrics-'));
 const file = join(dir, 'events.json'), trendsFile = join(dir, 'trends.json'), openingFile = join(dir, 'opening.json');
-const sourceFile = join(dir, 'source-activity.json');
+const sourceFile = join(dir, 'source-activity.json'), sportsBusinessFile = join(dir, 'sports-business.json');
 const elginFile = join(dir, 'elgin.json'), elginPage = '/sports/elgin-steelers-playoffs';
 const footballPage = '/sports/football-coverage';
 const basketballPage = '/sports/basketball-coverage';
@@ -28,7 +28,7 @@ const event = (signal: TestWebsiteEvent = 'page_view') => ({
   id: randomUUID(), session: randomUUID(), event: signal, page: '/', source: 'direct', campaign: '',
 });
 const saved = (at: string, signal?: TestWebsiteEvent) => ({ ...event(signal), at });
-type StoredTestEvent = ReturnType<typeof saved> & { sports_opening_available?: true };
+type StoredTestEvent = ReturnType<typeof saved> & { sports_opening_available?: true; intent?: 'sports_business' };
 const document = (events: StoredTestEvent[]) => JSON.stringify({ version: 1, events });
 const app = Fastify();
 const originalOpen = fs.open;
@@ -39,6 +39,7 @@ try {
   assert.equal(missing.activity, null);
   assert.equal(missing.source_activity, null);
   assert.equal(missing.sports_page, null, 'No file means Sports page totals were not measured.');
+  assert.equal(missing.sports_business, null, 'No file means the sports-business route was not measured.');
   assert.equal(missing.sports_opening, null, 'Missing storage does not establish zero opening clicks.');
   assert.equal(missing.elgin_film, null, 'Missing storage does not establish zero Elgin activity.');
   assert.equal(missing.football_coverage, null, 'Missing storage does not establish zero football coverage activity.');
@@ -66,12 +67,29 @@ try {
   assert.equal(empty.measurement_state, 'ready');
   assert.deepEqual(empty.source_activity, {});
   assert.deepEqual(empty.sports_page, { page_views: 0, cta_clicks: 0, at_capacity: false });
+  assert.equal(empty.sports_business, null, 'An empty journal does not imply a pre-launch route zero.');
   assert.equal(empty.sports_opening, null, 'An empty journal does not establish opening measurement.');
   assert.equal(empty.elgin_film, null, 'An empty journal does not establish Elgin film activity.');
   assert.equal(empty.football_coverage, null, 'An empty journal does not establish football coverage activity.');
   assert.deepEqual(empty.activity, {
     observedAt: anchor, from: '2026-12-19', through: '2027-01-01', timeZone: 'UTC', atCapacity: false, days: [],
   }, 'An initialized empty file confirms no observed dates.');
+
+  const sportsBusinessEvents: StoredTestEvent[] = [
+    { ...saved('2026-12-20T10:00:00.000Z', 'cta_click'), page: '/sports', intent: 'sports_business' },
+    { ...saved('2026-12-20T10:01:00.000Z'), page: requestPage, intent: 'sports_business' },
+    { ...saved('2026-12-20T10:02:00.000Z', 'inquiry_start'), page: requestPage, intent: 'sports_business' },
+    { ...saved('2026-12-20T10:03:00.000Z', 'inquiry_submit'), page: requestPage, intent: 'sports_business' },
+  ];
+  await writeFile(sportsBusinessFile, document(sportsBusinessEvents));
+  const sportsBusinessMetrics = await websiteMetrics(sportsBusinessFile, at);
+  assert.deepEqual(sportsBusinessMetrics.sports_business, {
+    page_views: 1, cta_clicks: 1, inquiry_starts: 1, inquiry_submissions: 1, at_capacity: false,
+  }, 'The tagged sports-business path measures its CTA, destination view, and later form activity as one funnel.');
+  await assert.rejects(recordWebsiteEvent({ ...event(), page: '/brands', intent: 'sports_business' }, sportsBusinessFile, at),
+    'Route intent cannot be attached to unrelated page events.');
+  await assert.rejects(recordWebsiteEvent({ ...event(), page: '/sports', event: 'page_view', intent: 'sports_business' }, sportsBusinessFile, at),
+    'The sports landing is tagged only for the business CTA click, not every sports page view.');
 
   const firstView = { ...saved('2026-12-19T00:00:00.000Z'), page: '/sports', campaign: 'private_fixture_campaign' };
   const sportsClick = { ...saved('2026-12-03T00:00:00.000Z', 'cta_click'), page: '/sports' };

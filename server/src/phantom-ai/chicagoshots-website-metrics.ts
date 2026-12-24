@@ -24,6 +24,7 @@ const websiteEventShape=z.object({
   page:z.enum(['/','/sports',elginFilmPage,footballCoveragePage,basketballCoveragePage,'/events','/podcasts','/weddings','/brands','/request']),
   source:z.enum(['direct','instagram','facebook','tiktok','youtube','linkedin','google','bing','email','referral','other']),
   campaign:z.string().max(80).regex(/^[a-zA-Z0-9_-]*$/).default(''),
+  intent:z.literal('sports_business').optional(),
   sports_opening_available: z.literal(true).optional(),
 }).strict();
 
@@ -32,7 +33,13 @@ function validSportsOpeningScope(event: z.output<typeof websiteEventShape>) {
   return event.sports_opening_available === undefined || (event.page === '/' && event.event === 'page_view');
 }
 
-const eventSchema = websiteEventShape.refine(validSportsOpeningScope);
+function validSportsBusinessIntent(event: z.output<typeof websiteEventShape>) {
+  if (event.intent === undefined) return true;
+  return (event.page === '/request' && CHICAGOSHOTS_WEBSITE_SIGNALS.includes(event.event as ChicagoShotsWebsiteSignal)) ||
+    (event.page === '/sports' && event.event === 'cta_click');
+}
+
+const eventSchema = websiteEventShape.refine(validSportsOpeningScope).refine(validSportsBusinessIntent);
 type WebsiteEvent=z.infer<typeof eventSchema>&{at:string};
 let lock:Promise<unknown>=Promise.resolve();
 const filePath=(override?:string)=>resolve(override||process.env.PHANTOMFORCE_CHICAGOSHOTS_WEBSITE_FILE||defaultFile);
@@ -151,6 +158,8 @@ export async function websiteMetrics(file?: string, now = new Date(), savedCampa
   const source = await observeWebsiteSnapshot(file, now);
   const cutoff = source.checkedAt - CHICAGOSHOTS_WEBSITE_LIMITS.calendarDays * dayMs;
   const counts = websiteCounts();
+  const sportsBusiness = websiteCounts();
+  let sportsBusinessObserved = false;
   const sportsPage = { page_views: 0, cta_clicks: 0, at_capacity: source.atCapacity };
   const elginFilm = { ...sportsPage };
   const footballCoverage = { ...sportsPage };
@@ -183,6 +192,10 @@ export async function websiteMetrics(file?: string, now = new Date(), savedCampa
     }
     if (event.sports_opening_available) homeViewsWithSportsLink++;
     counts[event.event]++;
+    if (event.intent === 'sports_business') {
+      sportsBusinessObserved = true;
+      sportsBusiness[event.event]++;
+    }
     const campaignIds = event.campaign ? idsByCampaignTag.get(event.campaign) : undefined;
     if (campaignIds?.length === 1) {
       const campaignCountsForTag = campaignCounts.get(campaignIds[0]!) ?? websiteCounts();
@@ -232,6 +245,11 @@ export async function websiteMetrics(file?: string, now = new Date(), savedCampa
     limitations: 'Up to 50,000 events; browser-reported, not verified buyers, revenue, or cross-device unique people.',
     measurement_state: source.present ? 'ready' as const : 'uninitialized' as const,
     sports_page: source.present ? sportsPage : null,
+    sports_business: source.present && sportsBusinessObserved ? {
+      page_views: sportsBusiness.page_view, cta_clicks: sportsBusiness.cta_click,
+      inquiry_starts: sportsBusiness.inquiry_start, inquiry_submissions: sportsBusiness.inquiry_submit,
+      at_capacity: source.atCapacity,
+    } : null,
     elgin_film: elginFilm.page_views > 0 || elginFilm.cta_clicks > 0 ? elginFilm : null,
     football_coverage: footballCoverage.page_views > 0 || footballCoverage.cta_clicks > 0 ? footballCoverage : null,
     basketball_coverage: basketballCoverage.page_views > 0 || basketballCoverage.cta_clicks > 0 ? basketballCoverage : null,

@@ -494,6 +494,20 @@ const knownOpening = sportsActivity({ home_views: null, clicks: 4, at_capacity: 
 assert.equal(knownOpening.match(openingCount)?.[1], '4', 'Recorded clicks are viewable without a recorded homepage view');
 assert.match(knownOpening, /Page views<\/dt><dd>8<\/dd>[\s\S]*Booking link clicks<\/dt><dd>2<\/dd>[\s\S]*Saved requests from Sports landing<\/dt><dd>1<\/dd>/u);
 assert.match(knownOpening, /Browser counts may be incomplete/u);
+const businessFunnel = sportsActivity(null, { measurement_state: 'ready' });
+assert.match(businessFunnel, /Sports-business inquiries[\s\S]*Route page views<\/dt><dd data-unavailable>Awaiting tagged route activity<\/dd>/u,
+  'A launched but unused route is labeled as awaiting tagged activity instead of a false historical zero.');
+const measuredBusinessFunnel = sportsActivity(null, {
+  inquiry_starts: 1, inquiry_submissions: 1,
+  sports_business: { page_views: 2, cta_clicks: 1, inquiry_starts: 1, inquiry_submissions: 1, at_capacity: false },
+});
+assert.match(measuredBusinessFunnel, /Route page views<\/dt><dd>2<\/dd>[\s\S]*Sports-page CTA clicks<\/dt><dd>1<\/dd>[\s\S]*Forms started<\/dt><dd>1<\/dd>[\s\S]*Browser form submissions<\/dt><dd>1<\/dd>/u);
+assert.match(measuredBusinessFunnel, /Form submissions are not confirmed saved requests/u,
+  'Browser submission counts are kept distinct from durable request receipts.');
+assert.match(sportsActivity(null, {
+  sports_business: { page_views: 16, cta_clicks: 0, inquiry_starts: 0, inquiry_submissions: 0, at_capacity: false },
+}), /Route page views<\/dt><dd data-unavailable>Awaiting tagged route activity<\/dd>/u,
+  'An inconsistent route-view count is rejected and never displayed as a measurement.');
 const savedDateRanges = /<dt>Sports requests with a date range<\/dt><dd(?: data-unavailable)?>([^<]+)<\/dd>/u;
 assert.equal(run('siteMarkup(verifiedSite, 0, 2)').match(savedDateRanges)?.[1], '2');
 assert.equal(run('siteMarkup(null, 1, 0)').match(savedDateRanges)?.[1], '0', 'Saved requests remain readable without browser analytics');
