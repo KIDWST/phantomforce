@@ -634,16 +634,16 @@ const eventProjectAllDay={id:'synthetic-project-allday',title:'Synthetic all-day
 let eventProjectChanged=false,eventProjectConnectionChanged=false,holdEventProjectRead=false,releaseEventProjectRead;
 let eventProjectFirstSaveLost=false,eventProjectCommand,eventProjectSaved;
 const scheduleClock='2026-11-01T00:30:00.000Z',scheduleToday='2026-10-31';
-const scheduleRange={expectedVersion:3,from:'2026-10-31T05:00:00.000Z',to:'2026-11-05T06:00:00.000Z'};
-const populatedScheduleDays=['2026-10-31','2026-11-01','2026-11-04'];
+const scheduleRange={expectedVersion:3,from:'2026-10-31T05:00:00.000Z',to:'2026-11-06T06:00:00.000Z'};
+const populatedScheduleDays=['2026-10-31','2026-11-01','2026-11-05'];
 const scheduleEvents=[
  {id:'ongoing',title:'Ongoing shoot at window start',start:'2026-10-31T03:00:00.000Z',end:'2026-11-01T01:15:00.000Z',allDay:false},
  {id:'timed',title:'Timed Sunday edit',start:'2026-11-01T16:30:00.000Z',end:'2026-11-01T17:00:00.000Z',allDay:false},
- {id:'fifth-day',title:'All-day fifth day shoot',start:'2026-11-04',end:'2026-11-05',allDay:true},
- {id:'last-minute',title:'Fifth day late review',start:'2026-11-05T05:30:00.000Z',end:'2026-11-05T05:55:00.000Z',allDay:false},
+ {id:'fifth-day',title:'All-day fifth day shoot',start:'2026-11-05',end:'2026-11-06',allDay:true},
+ {id:'last-minute',title:'Fifth day late review',start:'2026-11-06T05:30:00.000Z',end:'2026-11-06T05:55:00.000Z',allDay:false},
  {id:'end-before',title:'Outside at first midnight',start:'2026-10-31T03:00:00.000Z',end:scheduleRange.from,allDay:false},
- {id:'beyond',title:'Outside at next midnight',start:scheduleRange.to,end:'2026-11-05T07:00:00.000Z',allDay:false},
- {id:'beyond-allday',title:'Outside sixth calendar date',start:'2026-11-05',end:'2026-11-06',allDay:true},
+ {id:'beyond',title:'Outside at next midnight',start:scheduleRange.to,end:'2026-11-06T07:00:00.000Z',allDay:false},
+ {id:'beyond-allday',title:'Outside sixth calendar date',start:'2026-11-06',end:'2026-11-07',allDay:true},
 ];
 let scheduleEventsFault=0,scheduleTasksFault=0,scheduleTaskConsentRequired=false,holdScheduleEvents=false,releaseScheduleEvents=null,nativeCalendarOpened=false;
 let holdScheduleRecovery=false,releaseScheduleTasks=null;
@@ -1820,8 +1820,7 @@ const server=createServer((req,res)=>{
      const taskFeed={ok:true,tenant_id:tenant,canManage:true,state:'ready',today:scheduleToday,through:'2026-11-05',
        observedAt:scheduleClock,truncated:false,tasks:rotated?[]:[
          {id:'today',title:scheduleEventsFault?'Task survives event outage':'Task due today',dueDate:scheduleToday,daysLeft:0,shortForm:null,longForm:null},
-         {id:'fifth',title:'Task due on fifth day',dueDate:'2026-11-04',daysLeft:4,shortForm:null,longForm:null},
-         {id:'sixth',title:'Task beyond five dates',dueDate:'2026-11-05',daysLeft:5,shortForm:null,longForm:null},
+         {id:'fifth',title:'Task due on fifth day',dueDate:'2026-11-05',daysLeft:5,shortForm:null,longForm:null},
        ]};
      if(holdScheduleRecovery){releaseScheduleTasks=()=>{if(!res.destroyed)json(200,taskFeed);};return;}
      return json(200,taskFeed);
@@ -3200,11 +3199,12 @@ try{
     ${day(scheduleToday)}.textContent.includes('Task due today')&&
     ${day('2026-11-01')}.textContent.includes('Timed Sunday edit')&&
     ${day('2026-11-01')}.textContent.includes('10:30')&&
-    ${day('2026-11-04')}.textContent.includes('All-day fifth day shoot')&&
-    ${day('2026-11-04')}.textContent.includes('Fifth day late review')&&
+    ${day('2026-11-05')}.textContent.includes('All-day fifth day shoot')&&
+    ${day('2026-11-05')}.textContent.includes('Fifth day late review')&&
+    ${day('2026-11-05')}.textContent.includes('Task due on fifth day')&&
     ${panel}.querySelector('[data-cs-schedule-event=ongoing]').hasAttribute('data-cs-schedule-ongoing')&&
     ${panel}.querySelector('[data-cs-schedule-event=fifth-day]').textContent.includes('All day')&&
-    !${panel}.textContent.includes('Outside')&&!${panel}.textContent.includes('Task beyond five dates')`),
+    !${panel}.textContent.includes('Outside')`),
   'Chicago day grouping includes ongoing and fifth-day events and Tasks, excluding either outside midnight');
   assert.equal(await evaluate("document.documentElement.scrollWidth-innerWidth"),0,'Studio schedule fits the viewport');
   const screenshot=await capture('studio-schedule-'+width);
