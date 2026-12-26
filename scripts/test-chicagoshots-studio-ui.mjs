@@ -4,7 +4,7 @@ import { createContext, runInContext } from "node:vm";
 import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources } from "../app/js/chicagoshots-website-activity.js";
 import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "../app/js/chicagoshots-social-attribution.js";
 import { checkedPaidCampaigns, checkedStudioPaidCampaignOutcomes, paidCampaignsMarkup, unlinkedCampaignTagsMarkup } from "../app/js/chicagoshots-project-outcomes.js";
-import { buildChicagoShotsCampaignLink, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "../app/js/chicagoshots-campaign-link.js";
+import { buildChicagoShotsCampaignLink, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag, resolveChicagoShotsCampaignTag } from "../app/js/chicagoshots-campaign-link.js";
 import { checkedReport as checkedJobFinanceReport, resultsMarkup as renderJobFinanceReport } from "../app/js/chicagoshots-job-finance-report.js";
 
 const main = readFileSync(new URL("../app/js/main.js", import.meta.url), "utf8");
@@ -137,6 +137,12 @@ assert.equal(instagramCampaignLink.searchParams.get("utm_source"), "instagram");
 assert.equal(instagramCampaignLink.searchParams.get("utm_medium"), "organic-social");
 assert.equal(instagramCampaignLink.hash, "#contact");
 const emailCampaignLink = new URL(buildChicagoShotsCampaignLink("fvpd-winter-basketball", "Email"));
+assert.equal(resolveChicagoShotsCampaignTag(emailCampaignLink.href), "fvpd-winter-basketball", "A full ChicagoShots tracked link resolves to its saved campaign tag.");
+assert.equal(resolveChicagoShotsCampaignTag("fvpd-winter-basketball"), "fvpd-winter-basketball", "A raw campaign tag remains accepted.");
+assert.equal(resolveChicagoShotsCampaignTag("  "), "", "A blank tag still lets PhantomForce create one.");
+assert.throws(() => resolveChicagoShotsCampaignTag("https://evil.invalid/?pf_campaign=fvpd-winter-basketball"), /chicagoshots\.com/u);
+assert.throws(() => resolveChicagoShotsCampaignTag("https://chicagoshots.com/?pf_campaign=first&utm_campaign=second"), /do not match/u);
+assert.throws(() => resolveChicagoShotsCampaignTag("https://chicagoshots.com/?pf_campaign=first&pf_campaign=first"), /duplicate or empty/u);
 const postCampaignLink = new URL(buildChicagoShotsCampaignLink("fvpd-winter-basketball", "Instagram", "gq-media-reel-1"));
 const sportsCampaignLink = new URL(buildChicagoShotsCampaignLink("fvpd-winter-basketball", "Email", "", "sports"));
 assert.equal(postCampaignLink.searchParams.get("utm_content"), "gq-media-reel-1");
@@ -255,11 +261,11 @@ assert.match(studio, /Select the CRM contacts tied to this outreach\./u,
   "Buyer-discovery plans use generic CRM contact language rather than school-only labels.");
 assert.match(studio, /isBuyerOutreach \? '' : `<button type="button" data-cs-publish-campaign/u,
   "Email outreach plans do not offer social publishing actions.");
-assert.match(studio, /data-cs-campaign-form[\s\S]*Campaign tracking tag[\s\S]*leave this blank and PhantomForce will create one[\s\S]*Copy the saved tracked link before sending outreach[\s\S]*Create campaign engine/u);
-assert.match(studio, /name="attribution_tag" maxlength="80" pattern="\[A-Za-z0-9\]\[A-Za-z0-9_-\]\{0,79\}"/u);
+assert.match(studio, /data-cs-campaign-form[\s\S]*Campaign tracking tag or link[\s\S]*Paste the full chicagoshots\.com link you already sent[\s\S]*leave this blank and PhantomForce will create one[\s\S]*Create campaign engine/u);
+assert.match(studio, /name="attribution_tag" maxlength="2048"/u);
 assert.match(outcomes, /data-cs-use-campaign-tag[\s\S]*Create a campaign with this tag/u);
 assert.match(studio, /useCampaignTag\(tag\)[\s\S]*campaignAttributionTag = tag[\s\S]*focus\(\{\s*preventScroll:\s*true\s*\}\)/u);
-assert.match(studio, /attribution_tag:\s*values\.get\("attribution_tag"\)/u);
+assert.match(studio, /resolveChicagoShotsCampaignTag\(values\.get\("attribution_tag"\)\)[\s\S]*attribution_tag:\s*attributionTag/u);
 assert.match(studio, /api\("\/phantom-ai\/ops\/chicagoshots\/campaigns"[\s\S]*method: "POST"/u);
 assert.match(studio, /Creates an internal plan only\. No post, email, or CRM message is sent\./u);
 assert.match(studio, /campaigns\/\$\{encodeURIComponent\(campaignId\)\}\/deliverables[\s\S]*ready_for_review/u);

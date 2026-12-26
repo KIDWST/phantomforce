@@ -15,6 +15,34 @@ export function isTrackableChicagoShotsCampaignTag(tag) {
   return typeof tag === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(tag);
 }
 
+/** Recover the exact campaign tag from a previously sent ChicagoShots link. */
+export function resolveChicagoShotsCampaignTag(value) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw || isTrackableChicagoShotsCampaignTag(raw)) return raw;
+  if (raw.length > 2048 || /[\x00-\x1f\x7f]/u.test(raw)) {
+    throw new TypeError("Paste a campaign tag or a full ChicagoShots tracked link.");
+  }
+  let url;
+  try { url = new URL(raw); } catch {
+    throw new TypeError("Paste a campaign tag or a full ChicagoShots tracked link.");
+  }
+  if (url.protocol !== "https:" || !["chicagoshots.com", "www.chicagoshots.com"].includes(url.hostname.toLowerCase())
+    || url.username || url.password || url.port && url.port !== "443") {
+    throw new TypeError("Use a tracked link from chicagoshots.com.");
+  }
+  const valuesByKey = ["pf_campaign", "utm_campaign"].map(key => url.searchParams.getAll(key));
+  if (valuesByKey.some(values => values.length > 1 || values.length === 1 && !values[0])) {
+    throw new TypeError("That tracked link has duplicate or empty campaign tags.");
+  }
+  const tags = valuesByKey.flat().filter(Boolean);
+  if (!tags.length) throw new TypeError("That link does not contain a ChicagoShots campaign tag.");
+  if (tags.some(tag => tag !== tags[0])) throw new TypeError("The campaign tags in that link do not match.");
+  if (!isTrackableChicagoShotsCampaignTag(tags[0])) {
+    throw new TypeError("The campaign tag must use 1–80 letters, numbers, underscores, or hyphens.");
+  }
+  return tags[0];
+}
+
 export function isUniqueChicagoShotsCampaignTag(campaigns, campaignId, tag) {
   if (!Array.isArray(campaigns) || typeof campaignId !== "string" || !isTrackableChicagoShotsCampaignTag(tag)) return false;
   const matches = campaigns.filter(campaign => campaign?.attributionTag === tag);
