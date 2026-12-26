@@ -1,20 +1,20 @@
-import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261226-445";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261226-445";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261226-445";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261226-445";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261226-445";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261226-445";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261226-445";
-import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261226-445";
-import { mountChicagoShotsProjectOutcomes, checkedStudioPaidCampaignOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261226-445";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261226-445";
-import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261226-445";
-import { createFacebookPagesClient } from "./facebook-pages-client.js?v=phantom-live-20261226-445";
-import { createInstagramClient } from "./instagram-client.js?v=phantom-live-20261226-445";
-import { metricoolVideoValue } from "./metricool-video-library.js?v=phantom-live-20261226-445";
-import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261226-445";
-import { readChicagoShotsMetricoolPerformance } from "./chicagoshots-metricool-performance.js?v=phantom-live-20261226-445";
-import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261226-445";
+import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261226-446";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261226-446";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261226-446";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261226-446";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261226-446";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261226-446";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261226-446";
+import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261226-446";
+import { mountChicagoShotsProjectOutcomes, checkedStudioPaidCampaignOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261226-446";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261226-446";
+import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261226-446";
+import { createFacebookPagesClient } from "./facebook-pages-client.js?v=phantom-live-20261226-446";
+import { createInstagramClient } from "./instagram-client.js?v=phantom-live-20261226-446";
+import { metricoolVideoValue } from "./metricool-video-library.js?v=phantom-live-20261226-446";
+import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261226-446";
+import { readChicagoShotsMetricoolPerformance } from "./chicagoshots-metricool-performance.js?v=phantom-live-20261226-446";
+import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261226-446";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -986,7 +986,7 @@ function campaignMarkup(data) {
         <div class="cs-campaign-form-grid">
           <label><span>Campaign name *</span><input name="name" required minlength="3" maxlength="120" placeholder="Example: Fall Sports Recruitment Push"></label>
           <label><span>Campaign blueprint *</span><select name="template" required><option value="wedding">Wedding + milestone</option><option value="conference">Conference + expert media</option><option value="podcast">Podcast + expert series</option><option value="sports">Sports + athletes</option><option value="outreach">Athletics buyer outreach</option><option value="business_discovery">Business buyer discovery</option><option value="brand">Brand + business content</option><option value="custom">Custom campaign</option></select></label>
-          <label><span>Existing UTM campaign value</span><input name="attribution_tag" maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,79}" value="${esc(studioState.campaignAttributionTag || "")}" placeholder="Optional · e.g. fvpd-winter-basketball"><small>Paste the exact utm_campaign value. Website tracking accepts up to 80 letters, numbers, underscores, or hyphens.</small></label>
+          <label><span>Campaign tracking tag</span><input name="attribution_tag" maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,79}" value="${esc(studioState.campaignAttributionTag || "")}" placeholder="Optional · e.g. fvpd-winter-basketball"><small>Paste a tag already used in your link, or leave this blank and PhantomForce will create one. Copy the saved tracked link before sending outreach so visits and inquiries connect to this plan.</small></label>
           <label><span>Date or timing</span><input name="date_label" maxlength="80" placeholder="November 2026 or Ongoing"></label>
           <label class="is-wide"><span>Link to existing project</span><select name="project_id" ${projectRecords === null ? "disabled" : ""}><option value="">${projectRecords === null ? "Project list unavailable" : projects.length ? "No project link" : "No saved projects yet"}</option>${projects.map((project) => `<option value="${esc(project.id)}">${esc(projectLabel(project))}</option>`).join("")}</select><small>Links campaign activity and any resulting paid work to the client project.</small></label>
           <label class="is-wide"><span>Business outcome *</span><textarea name="target_outcome" required minlength="10" maxlength="320" rows="3" placeholder="What business result should this campaign drive?"></textarea></label>

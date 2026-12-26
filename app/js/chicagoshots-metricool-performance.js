@@ -1,5 +1,5 @@
-import { createMetricoolAnalyticsClient } from "./metricool-analytics.js?v=phantom-live-20261226-445";
-import { chicagoShotsMetricoolPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261226-445";
+import { createMetricoolAnalyticsClient } from "./metricool-analytics.js?v=phantom-live-20261226-446";
+import { chicagoShotsMetricoolPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261226-446";
 
 const NETWORKS = new Set(["instagram", "facebook", "youtube"]);
 const HOSTS = Object.freeze({

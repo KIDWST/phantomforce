@@ -255,7 +255,7 @@ assert.match(studio, /Select the CRM contacts tied to this outreach\./u,
   "Buyer-discovery plans use generic CRM contact language rather than school-only labels.");
 assert.match(studio, /isBuyerOutreach \? '' : `<button type="button" data-cs-publish-campaign/u,
   "Email outreach plans do not offer social publishing actions.");
-assert.match(studio, /data-cs-campaign-form[\s\S]*name="attribution_tag"[\s\S]*exact utm_campaign value[\s\S]*Create campaign engine/u);
+assert.match(studio, /data-cs-campaign-form[\s\S]*Campaign tracking tag[\s\S]*leave this blank and PhantomForce will create one[\s\S]*Copy the saved tracked link before sending outreach[\s\S]*Create campaign engine/u);
 assert.match(studio, /name="attribution_tag" maxlength="80" pattern="\[A-Za-z0-9\]\[A-Za-z0-9_-\]\{0,79\}"/u);
 assert.match(outcomes, /data-cs-use-campaign-tag[\s\S]*Create a campaign with this tag/u);
 assert.match(studio, /useCampaignTag\(tag\)[\s\S]*campaignAttributionTag = tag[\s\S]*focus\(\{\s*preventScroll:\s*true\s*\}\)/u);
