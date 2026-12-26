@@ -46,7 +46,7 @@ const text = (max: number) => z.string().max(max);
 const labels = z.array(messageId).max(200).refine(values => new Set(values).size === values.length);
 const itemSchema = z.object({ id: messageId, sourceId: text(500), threadId: messageId, historyId, mailboxEmail: mailbox,
   subject: text(1000), body: text(12000), bodyState: z.enum(["plain", "snippet", "unavailable"]), bodyTruncated: z.boolean(),
-  headers: z.object({ from: text(1000), to: text(1000), cc: text(1000), replyTo: text(1000), date: text(1000), messageId: text(1000), inReplyTo: text(1000) }).strict(),
+  headers: z.object({ from: text(1000), to: text(1000), cc: text(1000), bcc: text(1000).optional(), replyTo: text(1000), date: text(1000), messageId: text(1000), inReplyTo: text(1000) }).strict(),
   labels, occurredAt: stamp }).strict();
 const labelChangeSchema = z.object({ messageId, threadId: messageId, historyId, added: labels, removed: labels }).strict();
 const triageSchema = z.object({ status: z.enum(["new", "open", "waiting", "resolved"]), priority: z.enum(["normal", "high"]), categoryId: safeReference(120), assignee: text(180), notes: text(6000) }).strict();

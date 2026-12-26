@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 export type ChicagoShotsCampaignDeliverableStatus = "planned" | "in_progress" | "ready_for_review" | "approved" | "published";
 export const CHICAGOSHOT_OUTREACH_CONTACT_STATUSES = ["not_contacted", "draft_ready", "sent", "bounced", "replied", "qualified", "quote_requested", "not_now", "not_a_fit"] as const;
 export type ChicagoShotsOutreachContactStatus = typeof CHICAGOSHOT_OUTREACH_CONTACT_STATUSES[number];
-export type ChicagoShotsOutreachContactSource = "owner" | "verified_email_event";
+export type ChicagoShotsOutreachContactSource = "owner" | "verified_email_event" | "verified_gmail_message";
 
 export type ChicagoShotsCampaign = {
   id: string;
@@ -21,6 +21,7 @@ export type ChicagoShotsCampaign = {
   contactLinkHistory?: Array<{ fromContactIds: string[]; toContactIds: string[]; actor: string; at: string }>;
   contactOutcomes?: Array<{ contactId: string; status: ChicagoShotsOutreachContactStatus; actor: string; updatedAt: string; source?: ChicagoShotsOutreachContactSource; evidenceEventId?: string }>;
   contactOutcomeHistory?: Array<{ contactId: string; from: ChicagoShotsOutreachContactStatus | null; to: ChicagoShotsOutreachContactStatus; actor: string; at: string; source?: ChicagoShotsOutreachContactSource; evidenceEventId?: string }>;
+  gmailSentEvidence?: Array<{ contactId: string; connectionId: string; messageId: string; subject: string; sentAt: string; actor: string; linkedAt: string }>;
   channels: string[];
   deliverables: Array<{
     id: string;
@@ -323,7 +324,9 @@ export async function updateChicagoShotsCampaignContactOutcome(input: {
       throw Object.assign(new Error("Link this ChicagoShots CRM contact to the outreach plan before tracking its status."), { statusCode: 409 });
     }
     const outcomes = campaign.contactOutcomes ?? [];
-    if (!Array.isArray(outcomes) || outcomes.some((row) => !row || typeof row.contactId !== "string" || !OUTREACH_CONTACT_STATUSES.has(row.status) || typeof row.actor !== "string" || typeof row.updatedAt !== "string")) {
+    if (!Array.isArray(outcomes) || outcomes.some((row) => !row || typeof row.contactId !== "string" || !OUTREACH_CONTACT_STATUSES.has(row.status)
+      || typeof row.actor !== "string" || typeof row.updatedAt !== "string"
+      || (row.source !== undefined && row.source !== "owner" && row.source !== "verified_email_event" && row.source !== "verified_gmail_message"))) {
       throw Object.assign(new Error("Saved outreach status data needs owner review before it can be changed."), { statusCode: 503 });
     }
     const existing = outcomes.find((row) => row.contactId === contactId) ?? null;
@@ -388,7 +391,7 @@ export async function recordChicagoShotsCampaignEmailProviderOutcome(input: {
     if (!Array.isArray(outcomes) || outcomes.some((row) =>
       !row || typeof row.contactId !== "string" || !OUTREACH_CONTACT_STATUSES.has(row.status)
       || typeof row.actor !== "string" || typeof row.updatedAt !== "string"
-      || (row.source !== undefined && row.source !== "owner" && row.source !== "verified_email_event"))) {
+      || (row.source !== undefined && row.source !== "owner" && row.source !== "verified_email_event" && row.source !== "verified_gmail_message"))) {
       throw Object.assign(new Error("Saved outreach status data needs owner review before it can be changed."), { statusCode: 503 });
     }
     const history = campaign.contactOutcomeHistory ?? [];
@@ -396,7 +399,7 @@ export async function recordChicagoShotsCampaignEmailProviderOutcome(input: {
       !row || typeof row.contactId !== "string" || !OUTREACH_CONTACT_STATUSES.has(row.to)
       || (row.from !== null && !OUTREACH_CONTACT_STATUSES.has(row.from))
       || typeof row.actor !== "string" || typeof row.at !== "string"
-      || (row.source !== undefined && row.source !== "owner" && row.source !== "verified_email_event")
+      || (row.source !== undefined && row.source !== "owner" && row.source !== "verified_email_event" && row.source !== "verified_gmail_message")
       || (row.evidenceEventId !== undefined && typeof row.evidenceEventId !== "string"))) {
       throw Object.assign(new Error("Saved outreach history data needs owner review before it can be changed."), { statusCode: 503 });
     }
@@ -435,6 +438,81 @@ export async function recordChicagoShotsCampaignEmailProviderOutcome(input: {
     campaign.updatedAt = now;
     await writeDocument(document, input.root);
     return { state: "synchronized" as const, changed: true, campaign };
+  } finally {
+    release();
+  }
+}
+
+export async function recordChicagoShotsCampaignGmailSentEvidence(input: {
+  campaignId: string;
+  contactId: string;
+  connectionId: string;
+  messageId: string;
+  subject: string;
+  sentAt: string;
+  actor: string;
+  root?: string;
+}) {
+  const campaignId = String(input.campaignId || "").trim(), contactId = String(input.contactId || "").trim();
+  const connectionId = String(input.connectionId || "").trim(), messageId = String(input.messageId || "").trim(), subject = cleanText(input.subject, 240), sentAt = String(input.sentAt || "").trim();
+  if (!campaignId || campaignId.length > 180 || !contactId || contactId.length > 180 || !messageId || messageId.length > 240
+    || !connectionId || connectionId.length > 180
+    || !subject || !Number.isFinite(Date.parse(sentAt)) || new Date(sentAt).toISOString() !== sentAt) {
+    throw Object.assign(new Error("A verified sent Gmail message and linked ChicagoShots contact are required."), { statusCode: 400 });
+  }
+  const current = lock;
+  let release = () => {};
+  lock = new Promise<void>((resolveLock) => { release = resolveLock; });
+  await current.catch(() => undefined);
+  try {
+    const document = await readDocument(input.root);
+    const campaign = document.campaigns.find((item) => item.id === campaignId);
+    if (!campaign) throw Object.assign(new Error("Campaign not found."), { statusCode: 404 });
+    if (seedCampaigns().some((starter) => starter.id === campaign.id)) {
+      throw Object.assign(new Error("Starter templates cannot track CRM buyer evidence. Create a saved campaign first."), { statusCode: 409 });
+    }
+    if (!isBuyerOutreachCampaign(campaign)) {
+      throw Object.assign(new Error("Gmail evidence can only be linked to a buyer outreach plan."), { statusCode: 409 });
+    }
+    if (!normalizedContactIds(campaign.contactIds).includes(contactId)) {
+      throw Object.assign(new Error("Link this ChicagoShots CRM contact to the outreach plan before attaching Gmail evidence."), { statusCode: 409 });
+    }
+    const evidenceValid = (value: unknown) => value === undefined || Array.isArray(value) && value.every((row) => row && typeof row.contactId === "string"
+      && typeof row.connectionId === "string"
+      && typeof row.messageId === "string" && typeof row.subject === "string" && typeof row.sentAt === "string"
+      && typeof row.actor === "string" && typeof row.linkedAt === "string");
+    if (document.campaigns.some((row) => !evidenceValid(row.gmailSentEvidence))) {
+      throw Object.assign(new Error("Saved Gmail evidence needs owner review before it can be changed."), { statusCode: 503 });
+    }
+    const campaignEvidence = campaign.gmailSentEvidence ?? [];
+    const allEvidence = document.campaigns.flatMap((row) => row.gmailSentEvidence ?? []);
+    const prior = allEvidence.find((row) => row.connectionId === connectionId && row.messageId === messageId);
+    if (prior) {
+      if (prior.contactId === contactId && campaignEvidence.includes(prior)
+        && prior.subject === subject && prior.sentAt === sentAt) return { campaign, changed: false, state: "already_linked" as const };
+      throw Object.assign(new Error("This Gmail message is already linked to another campaign or contact."), { statusCode: 409 });
+    }
+    const now = new Date().toISOString(), actor = String(input.actor || "unknown").slice(0, 180);
+    campaign.gmailSentEvidence = [...(campaign.gmailSentEvidence || []), { contactId, connectionId, messageId, subject, sentAt, actor, linkedAt: now }].slice(-200);
+    const outcomes = campaign.contactOutcomes || [];
+    if (!Array.isArray(outcomes) || outcomes.some((row) => !row || typeof row.contactId !== "string" || !OUTREACH_CONTACT_STATUSES.has(row.status)
+      || typeof row.actor !== "string" || typeof row.updatedAt !== "string"
+      || (row.source !== undefined && row.source !== "owner" && row.source !== "verified_email_event" && row.source !== "verified_gmail_message"))) {
+      throw Object.assign(new Error("Saved outreach status data needs owner review before it can be changed."), { statusCode: 503 });
+    }
+    const existing = outcomes.find((row) => row.contactId === contactId) || null;
+    if (!existing || ["not_contacted", "draft_ready"].includes(existing.status) || existing.status === "sent" && existing.source === "owner") {
+      const previous = existing?.status ?? null;
+      campaign.contactOutcomes = [...outcomes.filter((row) => row.contactId !== contactId), {
+        contactId, status: "sent" as const, actor, updatedAt: now, source: "verified_gmail_message" as const, evidenceEventId: `${connectionId}:${messageId}`,
+      }].slice(-20);
+      campaign.contactOutcomeHistory = [...(campaign.contactOutcomeHistory || []), {
+        contactId, from: previous, to: "sent" as const, actor, at: now, source: "verified_gmail_message" as const, evidenceEventId: `${connectionId}:${messageId}`,
+      }].slice(-500);
+    }
+    campaign.updatedAt = now;
+    await writeDocument(document, input.root);
+    return { campaign, changed: true, state: "linked" as const };
   } finally {
     release();
   }

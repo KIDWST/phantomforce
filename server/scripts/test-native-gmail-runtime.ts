@@ -164,5 +164,21 @@ try {
     check(repairedJournal.groups.every((group: { principal: unknown; bindings: unknown[]; resources: unknown[]; youtubeResources: unknown[] }) => group.principal === null && !group.bindings.length && !group.resources.length && !group.youtubeResources.length), "Empty recovered groups keep only opaque registry cleanup references");
     const retry = await interrupted.runtime.start(interrupted.ctx, startBody); check(retry.attemptVersion > start.attemptVersion, "A fresh authorization can proceed after uncommitted install recovery");
   } finally { await interrupted.close(); }
+  const sentFixture = await nativeGmailFixture({ tenantId: "client-chicagoshots" });
+  try {
+    const start = await sentFixture.runtime.start(sentFixture.ctx, startBody), code = sentFixture.authorize(start);
+    const connected = await sentFixture.runtime.complete(sentFixture.ctx, { attemptId: start.attemptId, attemptVersion: start.attemptVersion, expectedConnectionVersion: 0, ...code });
+    if (!("connectionId" in connected)) throw new Error("Missing ChicagoShots fixture install");
+    let sync = await sentFixture.runtime.sync(sentFixture.ctx, connected.connectionId, { expectedConnectionVersion: 1 });
+    for (let count = 0; sync.sync.stage.pending && count < 10; count++) sync = await sentFixture.runtime.sync(sentFixture.ctx, connected.connectionId, { expectedConnectionVersion: 1 });
+    const page = await sentFixture.runtime.messages(sentFixture.ctx, connected.connectionId, { limit: 50 });
+    const sentEvidence = await sentFixture.runtime.sentMessageEvidence(sentFixture.ctx, connected.connectionId, "m_1", { expectedConnectionVersion: "1", expectedCacheRevision: String(page.cacheRevision), expectedItemVersion: "1" });
+    equal([sentEvidence.itemId, sentEvidence.subject, sentEvidence.to], ["m_1", "Private subject m_1", "brand@example.test"], "Owner-only sent evidence verifies the exact SENT label and returns minimal recipient metadata");
+    equal([sentEvidence.cc, sentEvidence.bcc], ["", ""], "The owner-only verification path can check copied-recipient headers without exposing them in mailbox list results");
+    check(!JSON.stringify(sentEvidence).includes("Private body"), "Sent evidence never returns cached message bodies");
+    await rejects(sentFixture.runtime.sentMessageEvidence(sentFixture.delegateCtx, connected.connectionId, "m_1", { expectedConnectionVersion: "1", expectedCacheRevision: String(page.cacheRevision), expectedItemVersion: "1" }), "NATIVE_GMAIL_MANAGER");
+    await rejects(sentFixture.runtime.sentMessageEvidence(sentFixture.ctx, connected.connectionId, "m_2", { expectedConnectionVersion: "1", expectedCacheRevision: String(page.cacheRevision), expectedItemVersion: "1" }), "NATIVE_GMAIL_INPUT");
+    await rejects(sentFixture.runtime.sentMessageEvidence(sentFixture.ctx, connected.connectionId, "m_1", { expectedConnectionVersion: "1", expectedCacheRevision: String(page.cacheRevision), expectedItemVersion: "99" }), "NATIVE_GMAIL_CONFLICT");
+  } finally { await sentFixture.close(); }
   console.log(`Native Gmail runtime: ${checks} checks passed (actual OAuth/OIDC/profile/vault/cache/ACL and synthetic provider).`);
 } finally { await fixture.close(); }

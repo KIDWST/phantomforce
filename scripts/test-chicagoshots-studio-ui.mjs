@@ -16,6 +16,7 @@ const websiteDesk = readFileSync(new URL("../app/js/chicagoshots-website-desk.js
 const css = readFileSync(new URL("../app/chicagoshots-studio.css", import.meta.url), "utf8");
 const server = readFileSync(new URL("../server/src/index.ts", import.meta.url), "utf8");
 const campaignStore = readFileSync(new URL("../server/src/phantom-ai/chicagoshots-campaign-store.ts", import.meta.url), "utf8");
+const gmailEvidence = readFileSync(new URL("../server/src/phantom-ai/chicagoshots-gmail-evidence.ts", import.meta.url), "utf8");
 const storage = readFileSync(new URL("../server/src/phantom-ai/content-asset-storage.ts", import.meta.url), "utf8");
 
 const jobFinanceFixture = {
@@ -273,10 +274,19 @@ assert.match(studio, /campaign-contact-options[\s\S]*updateCampaignContacts[\s\S
   "Studio lets the owner link saved CRM contacts directly to athletics outreach.");
 assert.match(server, /campaigns\/:campaignId\/contacts\/:contactId\/outcome[\s\S]*orgId: CHICAGOSHOTS_WORKSPACE_ID, id: contactId[\s\S]*updateChicagoShotsCampaignContactOutcome/u,
   "Outreach outcomes can be recorded only against verified ChicagoShots CRM contacts.");
+assert.match(server, /contacts\/:contactId\/sent-evidence[\s\S]*nativeGmailService\.runtime\(\)\.sentMessageEvidence[\s\S]*recordChicagoShotsCampaignGmailSentEvidence/u,
+  "A linked sent message is revalidated from the current native Gmail cache before it becomes campaign evidence.");
+assert.match(server, /item\.hasBcc !== false[\s\S]*chicagoShotsSentRecipientMatches\(item\.headers, linked\.contact\.email\)/u,
+  "Unknown or hidden-copy recipient state cannot be treated as one-to-one evidence.");
+assert.match(gmailEvidence, /to\.length === 1 && to\[0\] === expected && cc\.length === 0 && bcc\.length === 0/u,
+  "Only messages sent to exactly one linked contact, without other copied recipients, can be surfaced to Studio.");
+assert.match(campaignStore, /gmailSentEvidence[\s\S]*verified_gmail_message[\s\S]*already_linked/u,
+  "Sent Gmail evidence is idempotent and stored separately from reply and paid-work evidence.");
 assert.match(campaignStore, /contactOutcomeHistory[\s\S]*expectedStatus[\s\S]*Starter templates cannot track CRM buyer outcomes/u,
   "Buyer outcome changes are audited, stale writes conflict, and starter templates stay out of real buyer tracking.");
-assert.match(studio, /Buyer progress[\s\S]*owner-recorded or verified from PhantomForce email events[\s\S]*Verified email event[\s\S]*data-cs-campaign-contact-outcome-form[\s\S]*Save/u,
-  "Studio distinguishes provider-verified email outcomes from owner-entered progress on saved athletics outreach plans.");
+for (const label of ["Buyer progress", "Verified sent Gmail message", "Linked sent email", "Check sent Gmail", "Link sent message", "No email was sent"]) {
+  assert.ok(studio.includes(label), `Studio includes the owner-reviewed sent Gmail evidence state: ${label}`);
+}
 assert.doesNotMatch(campaignStore, /contactOutcomeHistory[^\n]*paid_project|quote_requested[^\n]*paid/u,
   "Paid work must stay connected to verified project and invoice evidence, not a manually selected outreach status.");
 assert.match(server, /campaign_id[\s\S]*campaignId[\s\S]*Choose a current saved ChicagoShots campaign/u);

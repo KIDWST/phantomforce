@@ -1,4 +1,4 @@
-import { createCustomRecordsClient } from "./custom-records-client.js?v=phantom-live-20261224-444";
+import { createCustomRecordsClient } from "./custom-records-client.js?v=phantom-live-20261226-445";
 
 const mounted = new WeakMap(); let mountSequence = 0;
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);

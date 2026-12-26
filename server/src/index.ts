@@ -326,7 +326,8 @@ import { getChicagoShotsNexProspexCrm } from "./phantom-ai/chicagoshots-nexprosp
 import { buildChicagoShotsReplyDrafts } from "./phantom-ai/chicagoshots-studio.js";
 import { createChicagoShotsInquiry, getChicagoShotsInquiry, listChicagoShotsInquiries } from "./phantom-ai/chicagoshots-inquiry-store.js";
 import { CHICAGOSHOTS_WORKSPACE_ID, addChicagoShotsInquiryToCrm, findChicagoShotsInquiryContacts } from "./phantom-ai/chicagoshots-inquiry-crm.js";
-import { CHICAGOSHOT_OUTREACH_CONTACT_STATUSES, createChicagoShotsCampaign, listChicagoShotsCampaigns, recordChicagoShotsCampaignEmailProviderOutcome, updateChicagoShotsCampaignContactOutcome, updateChicagoShotsCampaignContacts, updateChicagoShotsCampaignDeliverable, updateChicagoShotsCampaignProject } from "./phantom-ai/chicagoshots-campaign-store.js";
+import { chicagoShotsSentRecipientMatches } from "./phantom-ai/chicagoshots-gmail-evidence.js";
+import { CHICAGOSHOT_OUTREACH_CONTACT_STATUSES, createChicagoShotsCampaign, listChicagoShotsCampaigns, recordChicagoShotsCampaignEmailProviderOutcome, recordChicagoShotsCampaignGmailSentEvidence, updateChicagoShotsCampaignContactOutcome, updateChicagoShotsCampaignContacts, updateChicagoShotsCampaignDeliverable, updateChicagoShotsCampaignProject } from "./phantom-ai/chicagoshots-campaign-store.js";
 import { buildLiveSmokePreflightReport } from "./phantom-ai/live-smoke-preflight.js";
 import {
   getSecurityScannerStatus,
@@ -10627,6 +10628,89 @@ app.patch("/phantom-ai/ops/chicagoshots/campaigns/:campaignId/contacts/:contactI
     const statusCode = Number((error as { statusCode?: unknown })?.statusCode || 503);
     return reply.code(Number.isInteger(statusCode) && statusCode >= 400 && statusCode < 600 ? statusCode : 503).send({
       ok: false, error: error instanceof Error ? error.message : "Outreach status could not be saved.", external_send: false,
+    });
+  }
+});
+
+async function chicagoShotsCampaignContactForGmailEvidence(reply: FastifyReply, campaignId: string, contactId: string) {
+  const campaigns = await listChicagoShotsCampaigns();
+  const campaign = campaigns.find((row) => row.id === campaignId && row.provenance === "saved_plan"
+    && ["Athletics buyer outreach", "Business buyer discovery"].includes(row.serviceLine)
+    && Array.isArray(row.contactIds) && row.contactIds.includes(contactId));
+  if (!campaign) { reply.code(409).send({ ok: false, error: "Link this CRM contact to a saved buyer outreach campaign first." }); return null; }
+  const db = crmDb(reply);
+  if (!db) return null;
+  const contact = await db.contact.findFirst({ where: { orgId: CHICAGOSHOTS_WORKSPACE_ID, id: contactId }, select: { id: true, email: true } });
+  if (!contact?.email) { reply.code(409).send({ ok: false, error: "Add an email address to this ChicagoShots CRM contact first." }); return null; }
+  return { campaign, contact };
+}
+
+app.get("/phantom-ai/ops/chicagoshots/campaigns/:campaignId/contacts/:contactId/sent-evidence", async (request, reply) => {
+  const session = requireClientWorkspaceView(request, reply, CHICAGOSHOTS_WORKSPACE_ID);
+  if (!session) return reply;
+  if (!canManageWorkspaceModules(session, CHICAGOSHOTS_WORKSPACE_ID)) return reply.code(403).send({ ok: false, error: "ChicagoShots campaign-management access is required." });
+  reply.header("cache-control", "private, no-store").header("pragma", "no-cache");
+  if (!session.userId || !session.authSessionId) return reply.code(403).send({ ok: false, error: "A current signed-in workspace owner is required." });
+  const params = request.params as { campaignId?: string; contactId?: string };
+  const campaignId = String(params.campaignId || "").trim(), contactId = String(params.contactId || "").trim();
+  try {
+    const linked = await chicagoShotsCampaignContactForGmailEvidence(reply, campaignId, contactId);
+    if (!linked) return reply;
+    const context = { tenantId: CHICAGOSHOTS_WORKSPACE_ID, userId: session.userId, authSessionId: session.authSessionId };
+    const gmailRuntime = nativeGmailService.runtime();
+    const mailboxState = await gmailRuntime.list(context);
+    const items: Array<{ connectionId: string; connectionVersion: number; cacheRevision: number; itemId: string; itemVersion: number; subject: string; occurredAt: string }> = [];
+    let partial = false;
+    for (const mailbox of mailboxState.mailboxes || []) {
+      if (mailbox.readReady !== true || mailbox.access?.read !== true) continue;
+      try {
+        const page = await gmailRuntime.messages(context, mailbox.id, { limit: 50 });
+        for (const item of page.items || []) {
+          if (!Array.isArray(item.labels) || !item.labels.includes("SENT") || item.hasBcc !== false
+            || !chicagoShotsSentRecipientMatches(item.headers, linked.contact.email)) continue;
+          items.push({ connectionId: page.connectionId, connectionVersion: page.connectionVersion, cacheRevision: page.cacheRevision,
+            itemId: item.id, itemVersion: item.version, subject: String(item.subject || "(No subject)"), occurredAt: item.occurredAt });
+        }
+      } catch { partial = true; }
+    }
+    items.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt) || a.itemId.localeCompare(b.itemId));
+    return reply.send({ ok: true, tenant_id: CHICAGOSHOTS_WORKSPACE_ID, items: items.slice(0, 20), partial,
+      note: items.length ? "Only saved SENT messages addressed only to this CRM contact are shown. Linking a message will not send email." : "No matching message was found in the latest saved mail from readable Gmail mailboxes." });
+  } catch (error) {
+    const statusCode = Number((error as { statusCode?: unknown })?.statusCode || 503);
+    return reply.code(Number.isInteger(statusCode) && statusCode >= 400 && statusCode < 600 ? statusCode : 503).send({ ok: false, error: "Saved Gmail sent-message evidence could not be checked." });
+  }
+});
+
+app.post("/phantom-ai/ops/chicagoshots/campaigns/:campaignId/contacts/:contactId/sent-evidence", async (request, reply) => {
+  const session = requireClientWorkspaceView(request, reply, CHICAGOSHOTS_WORKSPACE_ID);
+  if (!session) return reply;
+  if (!canManageWorkspaceModules(session, CHICAGOSHOTS_WORKSPACE_ID)) return reply.code(403).send({ ok: false, error: "ChicagoShots campaign-management access is required." });
+  reply.header("cache-control", "private, no-store").header("pragma", "no-cache").header("x-content-type-options", "nosniff");
+  if (!session.userId || !session.authSessionId) return reply.code(403).send({ ok: false, error: "A current signed-in workspace owner is required." });
+  const params = request.params as { campaignId?: string; contactId?: string };
+  const campaignId = String(params.campaignId || "").trim(), contactId = String(params.contactId || "").trim();
+  const body = (request.body || {}) as Record<string, unknown>;
+  const connectionId = typeof body.connectionId === "string" ? body.connectionId : "";
+  const itemId = typeof body.itemId === "string" ? body.itemId : "";
+  const integerField = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  if (!connectionId || !itemId || !integerField(body.connectionVersion) || !integerField(body.cacheRevision)
+    || !integerField(body.itemVersion) || body.itemVersion === 0) return reply.code(400).send({ ok: false, error: "Refresh the sent-message list and choose a current message." });
+  try {
+    const linked = await chicagoShotsCampaignContactForGmailEvidence(reply, campaignId, contactId);
+    if (!linked) return reply;
+    const context = { tenantId: CHICAGOSHOTS_WORKSPACE_ID, userId: session.userId, authSessionId: session.authSessionId };
+    const evidence = await nativeGmailService.runtime().sentMessageEvidence(context, connectionId, itemId, {
+      expectedConnectionVersion: String(body.connectionVersion), expectedCacheRevision: String(body.cacheRevision), expectedItemVersion: String(body.itemVersion),
+    });
+    if (!chicagoShotsSentRecipientMatches(evidence, linked.contact.email)) return reply.code(409).send({ ok: false, error: "That saved sent message is not addressed only to this CRM contact." });
+    const result = await recordChicagoShotsCampaignGmailSentEvidence({ campaignId, contactId, connectionId: evidence.connectionId, messageId: evidence.itemId,
+      subject: evidence.subject, sentAt: evidence.occurredAt, actor: session.id });
+    return reply.send({ ok: true, tenant_id: CHICAGOSHOTS_WORKSPACE_ID, campaign: result.campaign, changed: result.changed, state: result.state, external_send: false });
+  } catch (error) {
+    const statusCode = Number((error as { statusCode?: unknown })?.statusCode || 503);
+    return reply.code(Number.isInteger(statusCode) && statusCode >= 400 && statusCode < 600 ? statusCode : 503).send({
+      ok: false, error: error instanceof Error ? error.message : "Gmail sent-message evidence could not be linked.", external_send: false,
     });
   }
 });

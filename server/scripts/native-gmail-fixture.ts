@@ -66,7 +66,7 @@ export async function nativeGmailFixture(fixtureOptions: { journalVersion?: 1 | 
     }
     const id = decodeURIComponent(parsed.pathname.split("/").at(-1)!);
     if (deleted.has(id)) return json(url, { error: "missing" }, 404);
-    return json(url, { id, threadId: "t_" + id, historyId: history, internalDate: String(clock - Number(id.split("_")[1]) * 1000), labelIds: ["INBOX", ...(history !== "100" && id === "m_1" ? ["STARRED"] : [])], snippet: "Fixture private preview " + id,
+    return json(url, { id, threadId: "t_" + id, historyId: history, internalDate: String(clock - Number(id.split("_")[1]) * 1000), labelIds: ["INBOX", ...(id === "m_1" ? ["SENT"] : []), ...(history !== "100" && id === "m_1" ? ["STARRED"] : [])], snippet: "Fixture private preview " + id,
       payload: { mimeType: "text/plain", headers: [{ name: "From", value: "fixture-sender@example.test" }, { name: "To", value: account.email }, { name: "Subject", value: "Private subject " + id }], body: { data: Buffer.from("Private body " + id).toString("base64url") } } });
   };
   const env = { PHANTOMFORCE_GOOGLE_DATA_DIR: root, PHANTOMFORCE_OAUTH_VAULT_SECRET: "fixture-native-master-secret-at-least-32-characters", PHANTOMFORCE_OAUTH_VAULT_KEY_ID: "fixture-v1",

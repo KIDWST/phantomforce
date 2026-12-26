@@ -30,7 +30,7 @@ export type GmailInboxContinuation = GmailInboxBinding & {
 export type GmailInboxItem = {
   id: string; sourceId: string; threadId: string; historyId: string; mailboxEmail: string;
   subject: string; body: string; bodyState: "plain" | "snippet" | "unavailable"; bodyTruncated: boolean;
-  headers: { from: string; to: string; cc: string; replyTo: string; date: string; messageId: string; inReplyTo: string };
+  headers: { from: string; to: string; cc: string; bcc?: string; replyTo: string; date: string; messageId: string; inReplyTo: string };
   labels: string[]; occurredAt: string;
 };
 /** Historical deltas: apply before newer authoritative items/labels, using
@@ -231,7 +231,7 @@ function parseMessage(raw: Json, expected: { id: string; threadId: string }, bin
   return { id: expected.id, sourceId: `gmail:${binding.connectionId}:${expected.id}`, threadId: expected.threadId, historyId: messageHistoryId,
     mailboxEmail: binding.mailboxEmail, subject: getHeader("subject") || "(No subject)", body: plain || snippet.value,
     bodyState: plain ? "plain" : snippet.value ? "snippet" : "unavailable", bodyTruncated: truncated || (!plain && snippet.truncated),
-    headers: { from: getHeader("from"), to: getHeader("to"), cc: getHeader("cc"), replyTo: getHeader("reply-to"), date: getHeader("date"), messageId: getHeader("message-id"), inReplyTo: getHeader("in-reply-to") },
+    headers: { from: getHeader("from"), to: getHeader("to"), cc: getHeader("cc"), bcc: getHeader("bcc"), replyTo: getHeader("reply-to"), date: getHeader("date"), messageId: getHeader("message-id"), inReplyTo: getHeader("in-reply-to") },
     labels, occurredAt: occurred.toISOString() };
 }
 

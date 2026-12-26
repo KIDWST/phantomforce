@@ -1,20 +1,20 @@
-import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261224-444";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261224-444";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261224-444";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261224-444";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261224-444";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261224-444";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261224-444";
-import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261224-444";
-import { mountChicagoShotsProjectOutcomes, checkedStudioPaidCampaignOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261224-444";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261224-444";
-import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261224-444";
-import { createFacebookPagesClient } from "./facebook-pages-client.js?v=phantom-live-20261224-444";
-import { createInstagramClient } from "./instagram-client.js?v=phantom-live-20261224-444";
-import { metricoolVideoValue } from "./metricool-video-library.js?v=phantom-live-20261224-444";
-import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261224-444";
-import { readChicagoShotsMetricoolPerformance } from "./chicagoshots-metricool-performance.js?v=phantom-live-20261224-444";
-import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261224-444";
+import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261226-445";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261226-445";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261226-445";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261226-445";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261226-445";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261226-445";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261226-445";
+import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261226-445";
+import { mountChicagoShotsProjectOutcomes, checkedStudioPaidCampaignOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261226-445";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261226-445";
+import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261226-445";
+import { createFacebookPagesClient } from "./facebook-pages-client.js?v=phantom-live-20261226-445";
+import { createInstagramClient } from "./instagram-client.js?v=phantom-live-20261226-445";
+import { metricoolVideoValue } from "./metricool-video-library.js?v=phantom-live-20261226-445";
+import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261226-445";
+import { readChicagoShotsMetricoolPerformance } from "./chicagoshots-metricool-performance.js?v=phantom-live-20261226-445";
+import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261226-445";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -50,7 +50,7 @@ const thumbUrls = new Map();
 const inquiryCrmStates = new Map();
 let studioRoot = null;
 let studioOpts = {};
-let studioState = { status: "idle", data: null, error: "", upload: null, uploadCampaignId: "", moreOpen: false };
+let studioState = { status: "idle", data: null, error: "", upload: null, uploadCampaignId: "", moreOpen: false, gmailSentLookups: new Map(), gmailSentUpdating: "" };
 let studioLease = null;
 let studioEpoch = 0;
 const studioIdentity = () => { const current = session.get?.() || {}; return JSON.stringify([currentWs(), session.token?.() || '', current.sessionId || '', current.userId || '', current.orgRole || '', current.role || '']); };
@@ -75,7 +75,7 @@ export function disposeChicagoShotsStudio(root) {
   previous?.metricoolAnalyticsClients?.forEach(client => client.destroy());
   for (const controller of previous?.controllers || []) controller.abort();
   for (const url of thumbUrls.values()) URL.revokeObjectURL(url);
-  thumbUrls.clear(); inquiryCrmStates.clear(); studioState = { status: 'idle', data: null, error: '', upload: null, uploadCampaignId: '' };
+  thumbUrls.clear(); inquiryCrmStates.clear(); studioState = { status: 'idle', data: null, error: '', upload: null, uploadCampaignId: '', gmailSentLookups: new Map(), gmailSentUpdating: '' };
   studioRoot?.replaceChildren?.(); studioRoot = null; studioOpts = {};
 }
 for (const event of ['pf:business-switch-start','pf:session-change','pagehide']) globalThis.window?.addEventListener?.(event, () => disposeChicagoShotsStudio());
@@ -814,6 +814,57 @@ async function updateCampaignContactOutcome(form) {
   }
 }
 
+async function checkSentGmailEvidence(button) {
+  const lease = captureStudio(), campaignId = button.dataset.csCheckSentGmail || "", contactId = button.dataset.csContactId || "";
+  const campaign = studioState.data?.campaigns?.find(row => row.id === campaignId && row.provenance === "saved_plan");
+  if (!campaign || !isBuyerOutreachCampaign(campaign) || !campaign.contactIds?.includes(contactId)) return notify("Refresh Studio before checking that campaign contact.", lease);
+  const key = `${campaignId}:${contactId}`, entry = { status: "loading" };
+  studioState.gmailSentLookups ||= new Map();
+  studioState.gmailSentLookups.set(key, entry);
+  rerender();
+  try {
+    const payload = await api(`/phantom-ai/ops/chicagoshots/campaigns/${encodeURIComponent(campaignId)}/contacts/${encodeURIComponent(contactId)}/sent-evidence`, {}, lease);
+    if (!studioCurrent(lease) || studioState.gmailSentLookups.get(key) !== entry) return;
+    const validItems = Array.isArray(payload.items) && payload.items.every(item => item && typeof item.connectionId === "string"
+      && Number.isSafeInteger(item.connectionVersion) && Number.isSafeInteger(item.cacheRevision) && typeof item.itemId === "string"
+      && Number.isSafeInteger(item.itemVersion) && typeof item.subject === "string" && typeof item.occurredAt === "string");
+    if (payload.ok !== true || payload.tenant_id !== lease.workspace || !validItems) throw new Error("Saved sent-message evidence could not be verified.");
+    studioState.gmailSentLookups.set(key, { status: "ready", items: payload.items.slice(0, 20), partial: payload.partial === true });
+  } catch (error) {
+    if (!studioCurrent(lease) || studioState.gmailSentLookups.get(key) !== entry) return;
+    studioState.gmailSentLookups.set(key, { status: "error", message: error?.message || "Saved sent-message evidence could not be checked." });
+  }
+  if (studioCurrent(lease)) rerender();
+}
+
+async function linkSentGmailEvidence(button) {
+  const lease = captureStudio(), campaignId = button.dataset.csCampaignId || "", contactId = button.dataset.csContactId || "";
+  const campaign = studioState.data?.campaigns?.find(row => row.id === campaignId && row.provenance === "saved_plan");
+  if (!campaign || !isBuyerOutreachCampaign(campaign) || !campaign.contactIds?.includes(contactId)) return notify("Refresh Studio before linking that Gmail message.", lease);
+  const candidate = { connectionId: button.dataset.csConnectionId || "", itemId: button.dataset.csLinkSentGmail || "",
+    connectionVersion: Number(button.dataset.csConnectionVersion), cacheRevision: Number(button.dataset.csCacheRevision), itemVersion: Number(button.dataset.csItemVersion) };
+  if (!candidate.connectionId || !candidate.itemId || !Number.isSafeInteger(candidate.connectionVersion) || !Number.isSafeInteger(candidate.cacheRevision) || !Number.isSafeInteger(candidate.itemVersion)) {
+    return notify("Refresh the sent-message list and choose a current message.", lease);
+  }
+  const key = `${campaignId}:${contactId}`;
+  studioState.gmailSentUpdating = key;
+  rerender();
+  try {
+    const payload = await api(`/phantom-ai/ops/chicagoshots/campaigns/${encodeURIComponent(campaignId)}/contacts/${encodeURIComponent(contactId)}/sent-evidence`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(candidate),
+    }, lease);
+    if (!studioCurrent(lease)) return;
+    studioState.gmailSentUpdating = "";
+    notify(payload.changed ? "Sent Gmail message linked to this CRM contact. No email was sent." : "That sent Gmail message is already linked. No email was sent.", lease);
+    await loadStudio(true);
+  } catch (error) {
+    if (!studioCurrent(lease)) return;
+    studioState.gmailSentUpdating = "";
+    notify(error?.message || "Sent Gmail evidence could not be linked. Refresh and retry.", lease);
+    rerender();
+  }
+}
+
 function dashboardHeading() {
   const showSchedule = studioLease?.workspace === TENANT_ID && Boolean(studioLease.token);
   const loading = studioState.status === "loading";
@@ -1004,6 +1055,8 @@ function campaignMarkup(data) {
           const linkedContactIds = Array.isArray(campaign.contactIds) ? [...new Set(campaign.contactIds.filter(id => typeof id === "string"))].sort() : [];
           const contactOutcomes = Array.isArray(campaign.contactOutcomes) ? campaign.contactOutcomes : [];
           const outcomesByContact = new Map(contactOutcomes.filter(row => row && typeof row.contactId === "string" && Object.hasOwn(BUYER_OUTREACH_STATUS_LABELS, row.status)).map(row => [row.contactId, row]));
+          const gmailSentEvidence = Array.isArray(campaign.gmailSentEvidence) ? campaign.gmailSentEvidence : [];
+          const sentEvidenceCount = new Set(gmailSentEvidence.filter(row => row && typeof row.contactId === "string").map(row => row.contactId)).size;
           const responseCount = linkedContactIds.filter(id => ["replied", "qualified", "quote_requested"].includes(outcomesByContact.get(id)?.status)).length;
           const qualifiedCount = linkedContactIds.filter(id => ["qualified", "quote_requested"].includes(outcomesByContact.get(id)?.status)).length;
           const crmContacts = Array.isArray(data.crmContacts) ? data.crmContacts : null;
@@ -1017,7 +1070,7 @@ function campaignMarkup(data) {
             </section>` : ""}
             ${campaign.provenance === "saved_plan" && isBuyerOutreach && canManageActiveOrg() ? `<section class="cs-campaign-project-link cs-campaign-contact-link" aria-label="Campaign CRM contacts"><div><b>CRM buyer contacts</b><small>${linkedContactIds.length ? `${linkedContactIds.length} contact${linkedContactIds.length === 1 ? "" : "s"} linked` : "No CRM buyer contacts linked yet."}</small></div>
               <form data-cs-campaign-contact-form="${esc(campaign.id)}"><input type="hidden" name="expected_contact_ids" value="${esc(JSON.stringify(linkedContactIds))}"><label><span>Saved contacts</span><select multiple size="4" name="contact_ids" aria-label="CRM contacts linked to ${esc(campaign.name)}" ${crmContacts === null || contactLinkUpdating ? "disabled" : ""}>${linkedContactIds.filter(id => !crmContacts?.some(contact => contact.id === id)).map(id => `<option value="${esc(id)}" selected>Unavailable CRM contact · ${esc(id.slice(0, 8))}</option>`).join("")}${(crmContacts || []).map(contact => `<option value="${esc(contact.id)}"${linkedContactIds.includes(contact.id) ? " selected" : ""}>${esc(contact.name)}${contact.organization ? ` · ${esc(contact.organization)}` : ""}</option>`).join("")}</select><small>${crmContacts === null ? "CRM contacts could not be loaded. Refresh Studio to retry." : crmContacts.length ? "Select the CRM contacts tied to this outreach." : "Add buyer contacts in CRM first."}</small></label><button type="submit" class="cs-button" ${crmContacts === null || contactLinkUpdating ? "disabled" : ""}>${contactLinkUpdating ? "Saving…" : "Save contacts"}</button></form>
-              ${linkedContactIds.length ? `<details class="cs-campaign-buyer-progress"><summary>Buyer progress · ${responseCount} replies · ${qualifiedCount} qualified</summary><p>Progress is owner-recorded or verified from PhantomForce email events. Paid work is counted from linked project and invoice records.</p>${crmContacts === null ? `<p class="cs-campaign-buyer-unavailable">CRM contacts unavailable. Refresh Studio to retry.</p>` : linkedContactIds.map(id => { const contact = crmContacts.find(row => row.id === id); const outcome = outcomesByContact.get(id); const status = outcome?.status || "not_contacted"; const statusSource = outcome?.source === "verified_email_event" ? "Verified email event" : outcome ? "Owner-recorded" : "No status yet"; const key = `${campaign.id}:${id}`; const updating = studioState.campaignContactOutcomeUpdating === key; return contact ? `<form data-cs-campaign-contact-outcome-form="${esc(campaign.id)}" data-cs-contact-id="${esc(id)}"><input type="hidden" name="expected_status" value="${esc(outcome?.status || "")}"><label><span>${esc(contact.name)}${contact.organization ? ` · ${esc(contact.organization)}` : ""}<small>${statusSource}</small></span><select name="status" aria-label="Outreach status for ${esc(contact.name)}" ${updating ? "disabled" : ""}>${Object.entries(BUYER_OUTREACH_STATUS_LABELS).map(([value, label]) => `<option value="${value}"${status === value ? " selected" : ""}>${label}</option>`).join("")}</select></label><button type="submit" class="cs-button" ${updating ? "disabled" : ""}>${updating ? "Saving…" : "Save"}</button></form>` : `<p class="cs-campaign-buyer-unavailable">Linked CRM contact unavailable · ${esc(id.slice(0, 8))}</p>`; }).join("")}</details>` : ""}
+              ${linkedContactIds.length ? `<details class="cs-campaign-buyer-progress"><summary>Buyer progress · ${sentEvidenceCount} sent · ${responseCount} replies · ${qualifiedCount} qualified</summary><p>Outreach status is owner-recorded or verified from PhantomForce email events.</p><p>Sent Gmail messages appear only after an owner links an exact saved SENT message. Replies and paid work require separate evidence.</p>${crmContacts === null ? `<p class="cs-campaign-buyer-unavailable">CRM contacts unavailable. Refresh Studio to retry.</p>` : linkedContactIds.map(id => { const contact = crmContacts.find(row => row.id === id); const outcome = outcomesByContact.get(id); const status = outcome?.status || "not_contacted"; const statusSource = outcome?.source === "verified_gmail_message" ? "Verified sent Gmail message" : outcome?.source === "verified_email_event" ? "Verified email event" : outcome ? "Owner-recorded" : "No status yet"; const key = `${campaign.id}:${id}`; const updating = studioState.campaignContactOutcomeUpdating === key; const lookup = studioState.gmailSentLookups?.get(key); const gmailUpdating = studioState.gmailSentUpdating === key; const linkedEvidence = gmailSentEvidence.filter(row => row && row.contactId === id); const candidateList = lookup?.status === "ready" ? lookup.items.length ? `<ul>${lookup.items.map(item => `<li><span>${esc(item.subject || "(No subject)")} · ${esc(shortDate(item.occurredAt))}</span><button type="button" class="cs-button" data-cs-link-sent-gmail="${esc(item.itemId)}" data-cs-campaign-id="${esc(campaign.id)}" data-cs-contact-id="${esc(id)}" data-cs-connection-id="${esc(item.connectionId)}" data-cs-connection-version="${esc(item.connectionVersion)}" data-cs-cache-revision="${esc(item.cacheRevision)}" data-cs-item-version="${esc(item.itemVersion)}" ${gmailUpdating ? "disabled" : ""}>${gmailUpdating ? "Linking…" : "Link sent message"}</button></li>`).join("")}</ul>` : `<p>No matching message in the latest saved mail for this contact.</p>` : lookup?.status === "error" ? `<p class="cs-campaign-buyer-unavailable" role="alert">${esc(lookup.message)}</p>` : lookup?.status === "loading" ? `<p role="status">Checking saved sent messages…</p>` : ""; return contact ? `<div class="cs-campaign-buyer-contact"><form data-cs-campaign-contact-outcome-form="${esc(campaign.id)}" data-cs-contact-id="${esc(id)}"><input type="hidden" name="expected_status" value="${esc(outcome?.status || "")}"><label><span>${esc(contact.name)}${contact.organization ? ` · ${esc(contact.organization)}` : ""}<small>${statusSource}</small></span><select name="status" aria-label="Outreach status for ${esc(contact.name)}" ${updating ? "disabled" : ""}>${Object.entries(BUYER_OUTREACH_STATUS_LABELS).map(([value, label]) => `<option value="${value}"${status === value ? " selected" : ""}>${label}</option>`).join("")}</select></label><button type="submit" class="cs-button" ${updating ? "disabled" : ""}>${updating ? "Saving…" : "Save"}</button></form><section class="cs-campaign-gmail-evidence" aria-label="Sent Gmail evidence for ${esc(contact.name)}">${linkedEvidence.map(row => `<p><b>Linked sent email</b> · ${esc(row.subject)} · ${esc(shortDate(row.sentAt))}</p>`).join("")}<button type="button" class="cs-button" data-cs-check-sent-gmail="${esc(campaign.id)}" data-cs-contact-id="${esc(id)}" ${gmailUpdating || lookup?.status === "loading" ? "disabled" : ""}>${lookup?.status === "loading" ? "Checking…" : "Check sent Gmail"}</button>${lookup?.partial ? `<small>Some connected mailboxes could not be checked.</small>` : ""}${candidateList}</section></div>` : `<p class="cs-campaign-buyer-unavailable">Linked CRM contact unavailable · ${esc(id.slice(0, 8))}</p>`; }).join("")}</details>` : ""}
             </section>` : ""}
             <div class="cs-campaign-progress" aria-label="${progress}% review-ready"><i style="--progress:${progress}%"></i></div>
             <div class="cs-campaign-counts"><span>${assetCount} assets</span><span>${inquiryCount} attributed inquiries</span>${campaign.provenance === 'saved_plan' && isBuyerOutreach ? `<span title="Outreach statuses are owner-recorded or verified from PhantomForce email events.">${responseCount} replies · ${qualifiedCount} qualified</span>` : ""}<span>${reviewReady} review-ready</span><span>${inProgress} in progress</span><span>${deliverables.length} tasks</span>${campaign.provenance === 'saved_plan' ? `<span>${displayCount(social.verified_posts)} verified posts</span><span>${displayCount(social.scheduled_posts)} direct scheduled</span><span>${displayCount(social.manual_records)} manual records</span><span>${displayCount(social.attention_posts)} direct needs attention</span>${data.metricool ? `<span>${metricool.verified} Metricool verified live</span><span>${metricool.scheduled} Metricool scheduled</span><span>${metricool.attention} Metricool needs attention</span><span>${metricool.pending} Metricool in progress</span>` : ''}${websiteOutcome}${paidOutcome}${paidChannelOutcome}${paidPostOutcome}` : ''}</div>
@@ -1551,6 +1604,8 @@ function wire(root) {
     if (!event.currentTarget.reportValidity()) return;
     void updateCampaignContactOutcome(event.currentTarget);
   });
+  on("[data-cs-check-sent-gmail]", "click", (event) => { void checkSentGmailEvidence(event.currentTarget); });
+  on("[data-cs-link-sent-gmail]", "click", (event) => { void linkSentGmailEvidence(event.currentTarget); });
   on("[data-cs-open-campaign-project]", "click", ({ currentTarget }) => {
     const projectId = currentTarget.dataset.csOpenCampaignProject || "";
     const project = productionRecords(studioState.data?.production, lease.workspace)

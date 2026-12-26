@@ -1,4 +1,4 @@
-import { createIntakeWorkflowClient } from './intake-workflow-client.js?v=phantom-live-20261224-444';
+import { createIntakeWorkflowClient } from './intake-workflow-client.js?v=phantom-live-20261226-445';
 
 const mounted = new WeakMap();
 const esc = value => String(value ?? '').replace(/[&<>"']/gu, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
