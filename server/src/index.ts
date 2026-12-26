@@ -10476,6 +10476,7 @@ app.post("/phantom-ai/ops/chicagoshots/campaigns", async (request, reply) => {
     attribution_tag?: unknown;
     channels?: unknown;
     project_id?: unknown;
+    contact_ids?: unknown;
   };
   try {
     if (body.project_id !== undefined && body.project_id !== null && typeof body.project_id !== "string") {
@@ -10488,13 +10489,43 @@ app.post("/phantom-ai/ops/chicagoshots/campaigns", async (request, reply) => {
     if (projectId && !project) {
       return reply.code(400).send({ ok: false, error: "That project is no longer available. Refresh Studio and choose a saved ChicagoShots project." });
     }
+    const template = typeof body.template === "string" ? body.template : "custom";
+    const buyerOutreach = template === "outreach" || template === "business_discovery";
+    const isContactIdList = (value: unknown): value is string[] => Array.isArray(value)
+      && value.length <= 20
+      && value.every((id) => typeof id === "string" && id.trim().length > 0 && id.trim().length <= 180);
+    if (body.contact_ids !== undefined && !isContactIdList(body.contact_ids)) {
+      return reply.code(400).send({ ok: false, error: "Refresh Studio and choose up to 20 saved CRM contacts." });
+    }
+    const contactIds = body.contact_ids === undefined ? [] : (body.contact_ids as string[]).map((id) => id.trim());
+    if (contactIds.length !== new Set(contactIds).size) {
+      return reply.code(400).send({ ok: false, error: "Choose each CRM contact once." });
+    }
+    if (buyerOutreach && !contactIds.length) {
+      return reply.code(400).send({ ok: false, error: "Link at least one saved ChicagoShots CRM contact before creating a buyer outreach plan." });
+    }
+    if (contactIds.length && !buyerOutreach) {
+      return reply.code(400).send({ ok: false, error: "CRM buyer contacts can only be linked when creating an outreach campaign." });
+    }
+    if (contactIds.length) {
+      const db = crmDb(reply);
+      if (!db) return reply;
+      const ownedContacts = await db.contact.findMany({
+        where: { orgId: CHICAGOSHOTS_WORKSPACE_ID, id: { in: contactIds } },
+        select: { id: true },
+      });
+      if (ownedContacts.length !== contactIds.length) {
+        return reply.code(400).send({ ok: false, error: "One or more CRM contacts are no longer available in ChicagoShots." });
+      }
+    }
     const campaign = await createChicagoShotsCampaign({
       name: typeof body.name === "string" ? body.name : "",
-      template: typeof body.template === "string" ? body.template : "custom",
+      template,
       dateLabel: typeof body.date_label === "string" ? body.date_label : "",
       targetOutcome: typeof body.target_outcome === "string" ? body.target_outcome : "",
       attributionTag: typeof body.attribution_tag === "string" ? body.attribution_tag : "",
       projectId: project?.id ?? null,
+      contactIds,
       channels: Array.isArray(body.channels) ? body.channels.filter((channel): channel is string => typeof channel === "string") : [],
       actor: session.id,
     });

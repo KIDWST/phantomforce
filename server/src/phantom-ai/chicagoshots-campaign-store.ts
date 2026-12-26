@@ -185,6 +185,7 @@ export async function createChicagoShotsCampaign(input: {
   targetOutcome: string;
   attributionTag?: string;
   projectId?: string | null;
+  contactIds?: string[];
   channels?: string[];
   actor: string;
   root?: string;
@@ -208,6 +209,13 @@ export async function createChicagoShotsCampaign(input: {
       throw Object.assign(new Error("That attribution tag is already linked to another campaign."), { statusCode: 409 });
     }
     const definition = templateDefinition(template);
+    const initialContactIds = normalizedContactIds(input.contactIds);
+    if ((input.contactIds?.length ?? 0) > 20 || initialContactIds.length !== (input.contactIds?.length ?? 0)) {
+      throw Object.assign(new Error("Choose each of up to 20 CRM contacts once."), { statusCode: 400 });
+    }
+    if (initialContactIds.length && !isBuyerOutreachCampaign({ serviceLine: definition.serviceLine })) {
+      throw Object.assign(new Error("CRM buyer contacts can only be attached to buyer outreach plans."), { statusCode: 409 });
+    }
     const now = new Date().toISOString();
     const unique = randomUUID().slice(0, 8);
     const channels = [...new Set((Array.isArray(input.channels) ? input.channels : [])
@@ -222,8 +230,8 @@ export async function createChicagoShotsCampaign(input: {
       attributionTag: requestedAttributionTag || `cs-${slug(name).slice(0, 68)}-${unique}`,
       projectId: input.projectId ?? null,
       projectLinkHistory: input.projectId ? [{ fromProjectId: null, toProjectId: input.projectId, actor: String(input.actor || "unknown").slice(0, 180), at: now }] : [],
-      contactIds: [],
-      contactLinkHistory: [],
+      contactIds: initialContactIds,
+      contactLinkHistory: initialContactIds.length ? [{ fromContactIds: [], toContactIds: initialContactIds, actor: String(input.actor || "unknown").slice(0, 180), at: now }] : [],
       channels: channels.length ? channels : definition.channels,
       deliverables: definition.deliverables.map((deliverable, index) => ({
         id: `${slug(deliverable)}-${index + 1}`,

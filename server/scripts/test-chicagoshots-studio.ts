@@ -480,6 +480,18 @@ try {
     assert.equal(Object.hasOwn(schoolOption || {}, "phone"), false, "Campaign contact options do not return CRM phone numbers.");
     assert.equal(Object.hasOwn(schoolOption || {}, "notes"), false, "Campaign contact options do not return private CRM notes.");
 
+    const missingBuyerContactResponse = await app.inject({
+      method: "POST",
+      url: "/phantom-ai/ops/chicagoshots/campaigns",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      payload: JSON.stringify({
+        name: "Unlinked outreach should be blocked",
+        template: "outreach",
+        target_outcome: "Find school programs with a recurring need for sports media coverage.",
+        attribution_tag: "cs-unlinked-school-outreach-2027",
+      }),
+    });
+    assert.equal(missingBuyerContactResponse.statusCode, 400, "Buyer outreach cannot be saved before its CRM contacts are linked.");
     const athleticsCampaignResponse = await app.inject({
       method: "POST",
       url: "/phantom-ai/ops/chicagoshots/campaigns",
@@ -489,22 +501,24 @@ try {
         template: "outreach",
         target_outcome: "Find school programs with a recurring need for sports media coverage.",
         attribution_tag: "cs-school-buyer-outreach-2027",
+        contact_ids: [schoolContact.id],
       }),
     });
     assert.equal(athleticsCampaignResponse.statusCode, 201);
     const athleticsCampaign = JSON.parse(athleticsCampaignResponse.payload) as { campaign: { id: string; serviceLine: string; contactIds?: string[] } };
     assert.equal(athleticsCampaign.campaign.serviceLine, "Athletics buyer outreach");
+    assert.deepEqual(athleticsCampaign.campaign.contactIds, [schoolContact.id], "The CRM contact is linked in the same save that creates the tracked outreach plan.");
     const saveContacts = (contactIds: string[], expectedContactIds: string[]) => app.inject({
       method: "PATCH",
       url: `/phantom-ai/ops/chicagoshots/campaigns/${encodeURIComponent(athleticsCampaign.campaign.id)}/contacts`,
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       payload: JSON.stringify({ contact_ids: contactIds, expected_contact_ids: expectedContactIds }),
     });
-    const linkedContactResponse = await saveContacts([schoolContact.id], []);
+    const linkedContactResponse = await saveContacts([schoolContact.id], [schoolContact.id]);
     assert.equal(linkedContactResponse.statusCode, 200);
     const linkedContactBody = JSON.parse(linkedContactResponse.payload) as { campaign: { contactIds?: string[] }; changed: boolean };
     assert.deepEqual(linkedContactBody.campaign.contactIds, [schoolContact.id]);
-    assert.equal(linkedContactBody.changed, true);
+    assert.equal(linkedContactBody.changed, false);
     const saveBuyerOutcome = (contactId: string, status: string, expectedStatus: string | null) => app.inject({
       method: "PATCH",
       url: `/phantom-ai/ops/chicagoshots/campaigns/${encodeURIComponent(athleticsCampaign.campaign.id)}/contacts/${encodeURIComponent(contactId)}/outcome`,
@@ -557,20 +571,23 @@ try {
         template: "business_discovery",
         target_outcome: "Validate a recurring membership growth need and its buyer-confirmed baseline.",
         attribution_tag: lateBusinessCampaignTag,
+        contact_ids: [businessContact.id],
       }),
     });
     assert.equal(businessDiscoveryResponse.statusCode, 201);
     const businessDiscovery = JSON.parse(businessDiscoveryResponse.payload) as { campaign: { id: string; serviceLine: string; channels: string[]; deliverables: Array<{ name: string }>; contactIds?: string[] } };
     assert.equal(businessDiscovery.campaign.serviceLine, "Business buyer discovery");
     assert.deepEqual(businessDiscovery.campaign.channels, ["Email", "Website"]);
+    assert.deepEqual(businessDiscovery.campaign.contactIds, [businessContact.id], "Commercial buyer contacts are saved with their campaign before tracking begins.");
     const linkBusinessContact = await app.inject({
       method: "PATCH",
       url: `/phantom-ai/ops/chicagoshots/campaigns/${encodeURIComponent(businessDiscovery.campaign.id)}/contacts`,
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      payload: JSON.stringify({ contact_ids: [businessContact.id], expected_contact_ids: [] }),
+      payload: JSON.stringify({ contact_ids: [businessContact.id], expected_contact_ids: [businessContact.id] }),
     });
     assert.equal(linkBusinessContact.statusCode, 200);
     assert.deepEqual((JSON.parse(linkBusinessContact.payload) as { campaign: { contactIds?: string[] } }).campaign.contactIds, [businessContact.id]);
+    assert.equal((JSON.parse(linkBusinessContact.payload) as { changed: boolean }).changed, false);
     const businessBuyerOutcome = await app.inject({
       method: "PATCH",
       url: `/phantom-ai/ops/chicagoshots/campaigns/${encodeURIComponent(businessDiscovery.campaign.id)}/contacts/${encodeURIComponent(businessContact.id)}/outcome`,

@@ -1,20 +1,20 @@
-import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261226-447";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261226-447";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261226-447";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261226-447";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261226-447";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261226-447";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261226-447";
-import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261226-447";
-import { mountChicagoShotsProjectOutcomes, checkedStudioPaidCampaignOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261226-447";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261226-447";
-import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261226-447";
-import { createFacebookPagesClient } from "./facebook-pages-client.js?v=phantom-live-20261226-447";
-import { createInstagramClient } from "./instagram-client.js?v=phantom-live-20261226-447";
-import { metricoolVideoValue } from "./metricool-video-library.js?v=phantom-live-20261226-447";
-import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261226-447";
-import { readChicagoShotsMetricoolPerformance } from "./chicagoshots-metricool-performance.js?v=phantom-live-20261226-447";
-import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag, resolveChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261226-447";
+import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261226-448";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261226-448";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261226-448";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261226-448";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261226-448";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261226-448";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261226-448";
+import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261226-448";
+import { mountChicagoShotsProjectOutcomes, checkedStudioPaidCampaignOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261226-448";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261226-448";
+import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261226-448";
+import { createFacebookPagesClient } from "./facebook-pages-client.js?v=phantom-live-20261226-448";
+import { createInstagramClient } from "./instagram-client.js?v=phantom-live-20261226-448";
+import { metricoolVideoValue } from "./metricool-video-library.js?v=phantom-live-20261226-448";
+import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261226-448";
+import { readChicagoShotsMetricoolPerformance } from "./chicagoshots-metricool-performance.js?v=phantom-live-20261226-448";
+import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag, resolveChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261226-448";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -38,6 +38,7 @@ const BUYER_OUTREACH_STATUS_LABELS = Object.freeze({
 });
 const BUYER_OUTREACH_SERVICE_LINES = new Set(["Athletics buyer outreach", "Business buyer discovery"]);
 const isBuyerOutreachCampaign = campaign => BUYER_OUTREACH_SERVICE_LINES.has(campaign?.serviceLine);
+const isBuyerOutreachTemplate = template => template === "outreach" || template === "business_discovery";
 const PAID_CAMPAIGN_SOURCE_LABELS = Object.freeze({
   email: "Email", instagram: "Instagram", tiktok: "TikTok", youtube: "YouTube",
   facebook: "Facebook", linkedin: "LinkedIn", podcast: "Podcast", website: "Website",
@@ -673,6 +674,15 @@ async function updateCampaignDeliverable(campaignId, deliverableId, status) {
 async function createCampaign(form) {
   const lease = captureStudio();
   const values = new FormData(form);
+  const template = String(values.get("template") || "");
+  const contactIds = values.getAll("contact_ids").map(value => String(value)).filter(Boolean);
+  if (isBuyerOutreachTemplate(template) && !contactIds.length) {
+    const contacts = studioState.data?.crmContacts;
+    notify(Array.isArray(contacts)
+      ? contacts.length ? "Choose at least one CRM contact for this buyer outreach plan." : "Add the buyer to ChicagoShots CRM before creating an outreach plan."
+      : "Refresh Studio; the CRM contact list is unavailable.", lease);
+    return;
+  }
   let attributionTag;
   try {
     attributionTag = resolveChicagoShotsCampaignTag(values.get("attribution_tag"));
@@ -688,11 +698,12 @@ async function createCampaign(form) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         name: values.get("name"),
-        template: values.get("template"),
+        template,
         date_label: values.get("date_label"),
         target_outcome: values.get("target_outcome"),
         attribution_tag: attributionTag,
         project_id: values.get("project_id") || null,
+        contact_ids: contactIds,
         channels: values.getAll("channels"),
       }),
     }, lease);
@@ -910,6 +921,7 @@ function runwayMarkup(production, workspace) {
 
 function campaignMarkup(data) {
   const campaigns = Array.isArray(data.campaigns) ? data.campaigns : [];
+  const crmContacts = Array.isArray(data.crmContacts) ? data.crmContacts : null;
   const projectRecords = productionRecords(data.production, studioState.workspace);
   const projects = (projectRecords ?? []).filter((record) => record?.kind === "project" &&
     typeof record.id === "string" && typeof record.title === "string" && record.title.trim());
@@ -992,7 +1004,8 @@ function campaignMarkup(data) {
         <header><div><span>NEW CAMPAIGN ENGINE</span><h4>Choose the lane. PhantomForce builds the operating plan.</h4></div><button type="button" data-cs-cancel-campaign aria-label="Close campaign builder">×</button></header>
         <div class="cs-campaign-form-grid">
           <label><span>Campaign name *</span><input name="name" required minlength="3" maxlength="120" placeholder="Example: Fall Sports Recruitment Push"></label>
-          <label><span>Campaign blueprint *</span><select name="template" required><option value="wedding">Wedding + milestone</option><option value="conference">Conference + expert media</option><option value="podcast">Podcast + expert series</option><option value="sports">Sports + athletes</option><option value="outreach">Athletics buyer outreach</option><option value="business_discovery">Business buyer discovery</option><option value="brand">Brand + business content</option><option value="custom">Custom campaign</option></select></label>
+          <label><span>Campaign blueprint *</span><select name="template" data-cs-campaign-template required><option value="wedding">Wedding + milestone</option><option value="conference">Conference + expert media</option><option value="podcast">Podcast + expert series</option><option value="sports">Sports + athletes</option><option value="outreach">Athletics buyer outreach</option><option value="business_discovery">Business buyer discovery</option><option value="brand">Brand + business content</option><option value="custom">Custom campaign</option></select></label>
+          <label class="is-wide cs-campaign-buyer-picker" data-cs-campaign-buyer-contact-field hidden><span>CRM contacts to track *</span><select multiple size="4" name="contact_ids" data-cs-campaign-buyer-contact-select data-available="${crmContacts?.length ? "true" : "false"}" disabled>${(crmContacts || []).map(contact => `<option value="${esc(contact.id)}">${esc(contact.name)}${contact.organization ? ` · ${esc(contact.organization)}` : ""}</option>`).join("")}</select><small>${crmContacts === null ? "CRM contacts are unavailable. Refresh Studio before creating buyer outreach." : crmContacts.length ? "Choose the buyer contacts now. The saved campaign keeps these CRM links with its tracking tag before you send. PhantomForce will not send email." : "Add the buyer to ChicagoShots CRM first."}</small></label>
           <label><span>Campaign tracking tag or link</span><input name="attribution_tag" maxlength="2048" value="${esc(studioState.campaignAttributionTag || "")}" placeholder="Optional · paste a tag or ChicagoShots tracked link"><small>Paste the full chicagoshots.com link you already sent to reuse its campaign tag, paste a tag, or leave this blank and PhantomForce will create one. The saved plan connects visits and inquiries to this outreach.</small></label>
           <label><span>Date or timing</span><input name="date_label" maxlength="80" placeholder="November 2026 or Ongoing"></label>
           <label class="is-wide"><span>Link to existing project</span><select name="project_id" ${projectRecords === null ? "disabled" : ""}><option value="">${projectRecords === null ? "Project list unavailable" : projects.length ? "No project link" : "No saved projects yet"}</option>${projects.map((project) => `<option value="${esc(project.id)}">${esc(projectLabel(project))}</option>`).join("")}</select><small>Links campaign activity and any resulting paid work to the client project.</small></label>
@@ -1595,6 +1608,17 @@ function wire(root) {
     event.preventDefault();
     if (!event.currentTarget.reportValidity()) return;
     void createCampaign(event.currentTarget);
+  });
+  on("[data-cs-campaign-template]", "change", ({ currentTarget }) => {
+    const form = currentTarget.closest("[data-cs-campaign-form]");
+    const field = form?.querySelector("[data-cs-campaign-buyer-contact-field]");
+    const select = form?.querySelector("[data-cs-campaign-buyer-contact-select]");
+    const isBuyerOutreach = isBuyerOutreachTemplate(currentTarget.value);
+    if (field) field.hidden = !isBuyerOutreach;
+    if (select) {
+      select.disabled = !isBuyerOutreach || select.dataset.available !== "true";
+      select.required = isBuyerOutreach && !select.disabled;
+    }
   });
   on("[data-cs-campaign-project-form]", "submit", (event) => {
     event.preventDefault();

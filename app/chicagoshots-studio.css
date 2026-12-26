@@ -53,6 +53,8 @@
 .cs-campaign-builder>header button:hover { border-color:#ff776d; color:#fff; }
 .cs-campaign-form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
 .cs-campaign-form-grid label { min-width:0; display:grid; align-content:start; gap:7px; }
+.cs-campaign-buyer-picker[hidden] { display:none!important; }
+.cs-campaign-form-grid label>small { color:#78827c; font-size:10px; line-height:1.45; }
 .cs-campaign-form-grid label.is-wide { grid-column:1/-1; }
 .cs-campaign-form-grid label>span,.cs-campaign-builder legend { color:#8f9994; font:700 9px "Spline Sans Mono",monospace; letter-spacing:.06em; text-transform:uppercase; }
 .cs-campaign-form-grid input,.cs-campaign-form-grid select,.cs-campaign-form-grid textarea { width:100%; min-width:0; box-sizing:border-box; border:1px solid rgba(255,255,255,.13); border-radius:0; outline:0; background:#080a09; color:#f4efe6; padding:11px 12px; font:500 12px/1.45 inherit; }

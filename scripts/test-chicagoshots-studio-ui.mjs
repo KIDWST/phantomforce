@@ -256,6 +256,14 @@ assert.match(studio, /content\/assets\/\$\{encodeURIComponent\(id\)\}\/thumbnail
 assert.match(studio, /local-assets\/refresh[\s\S]*Rescan camera folder/u);
 assert.match(studio, /class="cs-eyebrow">CAMPAIGNS[\s\S]*Plans & outcomes/u);
 assert.match(studio, /data-cs-new-campaign[\s\S]*Campaign blueprint[\s\S]*Sports \+ athletes[\s\S]*Athletics buyer outreach[\s\S]*Business buyer discovery/u);
+assert.match(studio, /data-cs-campaign-template[\s\S]*data-cs-campaign-buyer-contact-field[\s\S]*name="contact_ids"/u,
+  "The campaign builder exposes CRM contacts before saving a buyer outreach plan.");
+assert.match(studio, /isBuyerOutreachTemplate\(template\) && !contactIds\.length[\s\S]*Choose at least one CRM contact/u,
+  "Buyer outreach cannot be created from Studio without first choosing a CRM contact.");
+assert.match(studio, /contact_ids:\s*contactIds/u,
+  "The selected contact IDs travel with the campaign create request.");
+assert.match(studio, /data-cs-campaign-template[\s\S]*data-cs-campaign-buyer-contact-select[\s\S]*select\.required = isBuyerOutreach && !select\.disabled/u,
+  "Buyer-contact selection becomes visible and required only for buyer outreach plans.");
 assert.match(studio, /const isBuyerOutreach = isBuyerOutreachCampaign\(campaign\)/u);
 assert.match(studio, /Select the CRM contacts tied to this outreach\./u,
   "Buyer-discovery plans use generic CRM contact language rather than school-only labels.");
@@ -271,6 +279,10 @@ assert.match(studio, /Creates an internal plan only\. No post, email, or CRM mes
 assert.match(studio, /campaigns\/\$\{encodeURIComponent\(campaignId\)\}\/deliverables[\s\S]*ready_for_review/u);
 assert.match(server, /api\/public\/chicagoshots\/inquiries[\s\S]*createWorkspaceApproval/u);
 assert.match(server, /post\("\/phantom-ai\/ops\/chicagoshots\/campaigns"[\s\S]*createChicagoShotsCampaign/u);
+assert.match(server, /buyerOutreach && !contactIds\.length[\s\S]*Link at least one saved ChicagoShots CRM contact/u,
+  "The API also blocks unlinked buyer plans, even if the browser validation is bypassed.");
+assert.match(server, /createChicagoShotsCampaign\(\{[\s\S]*projectId:\s*project\?\.id \?\? null,\s*contactIds,/u,
+  "The backend stores selected CRM contacts as part of the initial campaign save.");
 assert.match(server, /get\("\/phantom-ai\/ops\/chicagoshots\/campaign-options"[\s\S]*provenance === "saved_plan"/u);
 assert.match(server, /get\("\/phantom-ai\/ops\/chicagoshots\/campaign-contact-options"[\s\S]*canManageWorkspaceModules[\s\S]*select: \{ id: true, name: true, organization: true, status: true, type: true, crmStage: true \}/u,
   "Only ChicagoShots managers can read the minimal CRM contact labels used by outreach plans.");

@@ -1,4 +1,4 @@
-import { expenseProjectLinkOptions as projectOptions } from "./finance-expense-link.js?v=phantom-live-20261226-447";
+import { expenseProjectLinkOptions as projectOptions } from "./finance-expense-link.js?v=phantom-live-20261226-448";
 
 const escape = value => String(value ?? "").replace(/[&<>"']/gu, char => (
   { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]

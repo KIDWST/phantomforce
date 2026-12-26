@@ -11,6 +11,14 @@ let checks = 0;
 try {
   const campaign = await createChicagoShotsCampaign({ name: "Spring Membership Discovery", template: "business_discovery",
     targetOutcome: "Learn which recurring member growth problem the buyer needs solved.", attributionTag: "spring-membership-discovery-test", actor: "owner", root: file });
+  const prelinked = await createChicagoShotsCampaign({ name: "Pre-linked membership discovery", template: "business_discovery",
+    targetOutcome: "Keep the saved buyer, tracking tag, and outreach plan connected from the first send.", attributionTag: "prelinked-membership-discovery-test",
+    contactIds: ["contact-one", "contact-two"], actor: "owner", root: file });
+  assert.deepEqual(prelinked.contactIds, ["contact-one", "contact-two"]); checks++;
+  assert.deepEqual(prelinked.contactLinkHistory?.[0]?.toContactIds, ["contact-one", "contact-two"]); checks++;
+  await assert.rejects(createChicagoShotsCampaign({ name: "Invalid production contacts", template: "custom",
+    targetOutcome: "CRM contacts cannot be attached to a production-only campaign.", contactIds: ["contact-one"], actor: "owner", root: file }),
+    (error: unknown) => (error as { statusCode?: number }).statusCode === 409); checks++;
   await updateChicagoShotsCampaignContacts({ campaignId: campaign.id, expectedContactIds: [], contactIds: ["contact-one", "contact-two"], actor: "owner", root: file });
   const first = await recordChicagoShotsCampaignGmailSentEvidence({ campaignId: campaign.id, contactId: "contact-one", connectionId: "gmail-connection-one", messageId: "gmail-message-one",
     subject: "ChicagoShots portfolio", sentAt: "2026-12-25T18:53:42.000Z", actor: "owner", root: file });
