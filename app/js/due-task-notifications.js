@@ -1,4 +1,4 @@
-import { createProjectOwnerTransport } from './project-owner-client.js?v=phantom-live-20261226-448';
+import { createProjectOwnerTransport } from './project-owner-client.js?v=phantom-live-20261226-449';
 
 const CALENDAR_API = '/api/business-workspaces/project-calendar';
 const NOTIFICATIONS = '/due-tasks/notifications';

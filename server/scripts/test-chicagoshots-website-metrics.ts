@@ -197,7 +197,12 @@ try {
     source: 'instagram', campaign: 'exact-campaign-tag',
   }));
   const ambiguousCampaignEvent = { ...saved('2026-12-25T10:00:00.000Z'), campaign: 'ambiguous-campaign-tag' };
-  await writeFile(sourceFile, document([...campaignEvents, ambiguousCampaignEvent]));
+  const unmatchedCampaignEvents = [
+    { ...saved('2026-12-26T10:00:00.000Z', 'cta_click'), campaign: 'unmatched-campaign-tag' },
+    { ...saved('2026-12-26T10:00:01.000Z', 'inquiry_submit'), page: requestPage, campaign: 'unmatched-campaign-tag' },
+    { ...saved('2026-12-26T10:00:02.000Z', 'sports_opening_click'), campaign: 'unmatched-campaign-tag' },
+  ];
+  await writeFile(sourceFile, document([...campaignEvents, ambiguousCampaignEvent, ...unmatchedCampaignEvents]));
   const campaignMeasured = await websiteMetrics(sourceFile, at, [
     { campaignId: 'saved-campaign-1', attributionTag: 'exact-campaign-tag' },
     { campaignId: 'saved-campaign-2', attributionTag: 'ambiguous-campaign-tag' },
@@ -208,9 +213,28 @@ try {
   }], 'Only exact tags with one saved campaign match produce aggregate campaign counts.');
   assert.deepEqual((await websiteMetrics(sourceFile, at)).campaign_activity, null,
     'Campaign counts remain unavailable when no saved campaign registry is provided.');
+  assert.deepEqual(campaignMeasured.unlinked_campaign_activity, {
+    items: [
+      { campaignTag: 'unmatched-campaign-tag', reason: 'unlinked', page_views: 0, cta_clicks: 1,
+        inquiry_starts: 0, inquiry_submissions: 1, sports_opening_clicks: 1 },
+      { campaignTag: 'ambiguous-campaign-tag', reason: 'ambiguous', page_views: 1, cta_clicks: 0,
+        inquiry_starts: 0, inquiry_submissions: 0, sports_opening_clicks: 0 },
+    ], total: 2, truncated: false,
+  }, 'Unmatched and ambiguous tags remain visible as aggregate diagnostics without becoming attributed campaign results.');
+  assert.equal((await websiteMetrics(sourceFile, at)).unlinked_campaign_activity, null,
+    'Unlinked diagnostics remain unavailable when the saved campaign registry is unavailable.');
   const campaignPayload = JSON.stringify(campaignMeasured.campaign_activity);
   assert.ok(!campaignPayload.includes('exact-campaign-tag') && !campaignPayload.includes('ambiguous-campaign-tag'));
   assert.ok(campaignEvents.every(row => !campaignPayload.includes(row.id) && !campaignPayload.includes(row.session)));
+  const cappedTagEvents = Array.from({ length: 102 }, (_, index) => ({
+    ...saved('2026-12-27T10:00:00.000Z'), campaign: `orphan-${String(index).padStart(3, '0')}`,
+  }));
+  await writeFile(sourceFile, document(cappedTagEvents));
+  const cappedDiagnostics = await websiteMetrics(sourceFile, at, []);
+  assert.equal(cappedDiagnostics.unlinked_campaign_activity?.items.length, 100);
+  assert.equal(cappedDiagnostics.unlinked_campaign_activity?.total, 102);
+  assert.equal(cappedDiagnostics.unlinked_campaign_activity?.truncated, true,
+    'The diagnostic response bounds tag details while preserving the total count.');
 
   const openingView: StoredTestEvent = { ...saved('2026-12-03T00:00:00.000Z'), sports_opening_available: true };
   const openingClick = { ...saved('2026-12-20T12:00:00.000Z', 'sports_opening_click'), campaign: 'private_opening_campaign' };
@@ -554,15 +578,16 @@ try {
     assert.deepEqual(readable.json().campaign_activity, [{
       campaignId: routeCampaign.id, page_views: 1, cta_clicks: 1, inquiry_starts: 1, inquiry_submissions: 1,
     }], 'The owner metrics route joins events to the exact current saved campaign tag.');
-    assert.ok(!readable.body.includes(routeCampaign.attributionTag), 'The private metrics response never echoes the raw tag.');
+    assert.ok(readable.json().unlinked_campaign_activity.items.some(row => row.campaignTag === 'private_bing_http'
+      && row.reason === 'unlinked' && row.page_views === 1 && row.cta_clicks === 1
+      && row.inquiry_starts === 1 && row.inquiry_submissions === 1),
+      'The authorized metrics route exposes only sanitized aggregate diagnostics for tags without a saved plan.');
+    assert.ok(!readable.body.includes(routeCampaign.attributionTag), 'A uniquely linked saved tag stays inside campaign attribution results.');
     for (const rawEvent of [duplicate, httpOpeningView, httpOpeningClick, httpElginView, httpElginClick,
       httpFootballView, httpFootballClick, httpBasketballView, httpBasketballClick, ...requestEvents, ...httpBingEvents, ...httpCampaignEvents]) {
       assert.ok(!readable.body.includes(rawEvent.id) && !readable.body.includes(rawEvent.session));
     }
-    assert.ok(!readable.body.includes(httpOpeningView.campaign) && !readable.body.includes(httpElginView.campaign)
-      && !readable.body.includes(httpFootballView.campaign) && !readable.body.includes(httpBasketballView.campaign)
-      && !readable.body.includes(requestEvents[0].campaign) && !readable.body.includes(httpBingEvents[0].campaign)
-      && !readable.body.includes('not-recorded@example.invalid') && !readable.body.includes('https://www.bing.com'));
+    assert.ok(!readable.body.includes('not-recorded@example.invalid') && !readable.body.includes('https://www.bing.com'));
     assert.equal('events' in readable.json(), false);
   }
   await writeFile(file, 'corrupt fixture');

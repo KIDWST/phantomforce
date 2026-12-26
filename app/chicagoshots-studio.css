@@ -107,6 +107,17 @@
 .cs-campaign-progress { height:4px; overflow:hidden; background:#202622; }
 .cs-campaign-progress i { display:block; width:var(--progress); height:100%; background:linear-gradient(90deg,#ff3d33,#ff776d); }
 .cs-campaign-counts { display:flex; flex-wrap:wrap; gap:11px; margin:8px 0 18px; color:#717c76; font:600 9px "Spline Sans Mono",monospace; text-transform:uppercase; }
+.cs-campaign-unlinked { margin:16px 0; padding:12px 14px; border:1px solid rgba(255,119,109,.28); background:rgba(255,61,46,.045); }
+.cs-campaign-unlinked summary { color:#ff9b91; cursor:pointer; font:700 10px "Spline Sans Mono",monospace; letter-spacing:.04em; text-transform:uppercase; }
+.cs-campaign-unlinked>p { margin:9px 0 12px; color:#929d97; font-size:11px; line-height:1.45; }
+.cs-campaign-unlinked>div { display:grid; gap:7px; }
+.cs-campaign-unlinked article { display:grid; grid-template-columns:minmax(140px,.7fr) minmax(160px,1fr) minmax(220px,1.5fr); gap:10px; align-items:center; padding:8px 10px; border:1px solid rgba(255,255,255,.07); background:#0a0d0b; }
+.cs-campaign-unlinked code { overflow-wrap:anywhere; color:#f4efe6; font-size:10px; }
+.cs-campaign-unlinked article b { color:#ffb2aa; font-size:10px; }
+.cs-campaign-unlinked article span,.cs-campaign-unlinked>small { color:#929d97; font-size:10px; line-height:1.4; }
+.cs-campaign-unlinked>small { display:block; margin-top:9px; }
+.cs-campaign-unlinked-empty,.cs-campaign-unlinked-unavailable { margin:14px 0; color:#78827c; font-size:10px; }
+.cs-campaign-unlinked-unavailable { color:#ff9b91; }
 .cs-campaign-social-links { display:flex; flex-wrap:wrap; gap:8px; margin:-7px 0 16px; }
 .cs-campaign-social-links > div { display:grid; gap:4px; padding:7px 10px; border:1px solid #49232a; border-radius:12px; }
 .cs-campaign-social-links a { width:fit-content; color:#ff5364; font-size:11px; font-weight:700; text-decoration:none; }
@@ -530,7 +541,7 @@
 .cs-studio-tool-body { display:grid; gap:14px; padding:0 12px 12px; }
 @media (max-width:1050px) { .cs-dashboard-performance { grid-template-columns:1fr; } }
 @media (max-width:1100px) { .cs-grid{grid-template-columns:1fr}.cs-client-work-panel{grid-column:auto} }
-@media (max-width:720px) { .cs-campaign-engine{padding:22px}.cs-campaign-head{grid-template-columns:1fr}.cs-campaign-head>div:last-child{justify-items:start}.cs-campaign-builder{padding:17px}.cs-campaign-builder>header{gap:14px}.cs-campaign-form-grid{grid-template-columns:1fr}.cs-campaign-form-grid label.is-wide{grid-column:auto}.cs-campaign-builder>footer{align-items:stretch;flex-direction:column}.cs-campaign-builder>footer button{width:100%}.cs-campaign-card{padding:16px}.cs-campaign-project-link form{grid-template-columns:minmax(0,1fr)}.cs-campaign-task{grid-template-columns:8px minmax(0,1fr)}.cs-campaign-task button{grid-column:2;justify-self:start}.cs-attribution-row{align-items:flex-start!important;flex-direction:column}.cs-campaign-engine>footer{align-items:flex-start;flex-direction:column}.cs-campaign-engine>footer b{text-align:left}.cs-metrics{grid-template-columns:repeat(2,1fr)}.cs-panel{padding:20px}.cs-assets{grid-template-columns:1fr}.cs-client-work-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.cs-client-work-actions{align-items:flex-start;flex-direction:column;gap:6px}.cs-client-work-list article{align-items:flex-start;flex-direction:column;gap:8px} }
+@media (max-width:720px) { .cs-campaign-engine{padding:22px}.cs-campaign-head{grid-template-columns:1fr}.cs-campaign-head>div:last-child{justify-items:start}.cs-campaign-builder{padding:17px}.cs-campaign-builder>header{gap:14px}.cs-campaign-form-grid{grid-template-columns:1fr}.cs-campaign-form-grid label.is-wide{grid-column:auto}.cs-campaign-builder>footer{align-items:stretch;flex-direction:column}.cs-campaign-builder>footer button{width:100%}.cs-campaign-card{padding:16px}.cs-campaign-project-link form{grid-template-columns:minmax(0,1fr)}.cs-campaign-task{grid-template-columns:8px minmax(0,1fr)}.cs-campaign-task button{grid-column:2;justify-self:start}.cs-attribution-row{align-items:flex-start!important;flex-direction:column}.cs-campaign-unlinked article{grid-template-columns:1fr;gap:4px}.cs-campaign-engine>footer{align-items:flex-start;flex-direction:column}.cs-campaign-engine>footer b{text-align:left}.cs-metrics{grid-template-columns:repeat(2,1fr)}.cs-panel{padding:20px}.cs-assets{grid-template-columns:1fr}.cs-client-work-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.cs-client-work-actions{align-items:flex-start;flex-direction:column;gap:6px}.cs-client-work-list article{align-items:flex-start;flex-direction:column;gap:8px} }
 @media (max-width:720px) { .cs-upload-route{align-items:stretch;flex-direction:column}.cs-upload-route b{padding:0}.cs-local-library{align-items:stretch;flex-direction:column}.cs-local-library button{text-align:left} }
 
 /* ChicagoShots Studio is a one-screen operating dashboard. Detail panels open

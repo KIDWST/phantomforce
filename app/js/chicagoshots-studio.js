@@ -1,20 +1,20 @@
-import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261226-448";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261226-448";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261226-448";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261226-448";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261226-448";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261226-448";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261226-448";
-import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261226-448";
-import { mountChicagoShotsProjectOutcomes, checkedStudioPaidCampaignOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261226-448";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261226-448";
-import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261226-448";
-import { createFacebookPagesClient } from "./facebook-pages-client.js?v=phantom-live-20261226-448";
-import { createInstagramClient } from "./instagram-client.js?v=phantom-live-20261226-448";
-import { metricoolVideoValue } from "./metricool-video-library.js?v=phantom-live-20261226-448";
-import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261226-448";
-import { readChicagoShotsMetricoolPerformance } from "./chicagoshots-metricool-performance.js?v=phantom-live-20261226-448";
-import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag, resolveChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261226-448";
+import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261226-449";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261226-449";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261226-449";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261226-449";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261226-449";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261226-449";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261226-449";
+import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261226-449";
+import { mountChicagoShotsProjectOutcomes, checkedStudioPaidCampaignOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261226-449";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261226-449";
+import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261226-449";
+import { createFacebookPagesClient } from "./facebook-pages-client.js?v=phantom-live-20261226-449";
+import { createInstagramClient } from "./instagram-client.js?v=phantom-live-20261226-449";
+import { metricoolVideoValue } from "./metricool-video-library.js?v=phantom-live-20261226-449";
+import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261226-449";
+import { readChicagoShotsMetricoolPerformance } from "./chicagoshots-metricool-performance.js?v=phantom-live-20261226-449";
+import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag, resolveChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261226-449";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -936,6 +936,9 @@ function campaignMarkup(data) {
     inquiry_starts: website?.inquiry_starts,
     inquiry_submissions: website?.inquiry_submissions,
   };
+  const websiteMetricsReady = website?.ok === true && website.tenant_id === TENANT_ID
+    && website.measurement_state === 'ready'
+    && Object.values(websiteTotals).every(value => measuredCount(value) && value <= 50_000);
   const savedCampaigns = campaigns.filter(row => row?.provenance === 'saved_plan');
   const savedCampaignIds = new Set(savedCampaigns.map(row => row.id));
   const websiteAmbiguousCampaigns = new Set();
@@ -972,6 +975,25 @@ function campaignMarkup(data) {
       websiteByCampaign.set(campaignId, row);
     }
   }
+  const unlinkedWebsiteActivity = website?.unlinked_campaign_activity;
+  const validUnlinkedWebsiteActivity = websiteMetricsReady && unlinkedWebsiteActivity
+    && Array.isArray(unlinkedWebsiteActivity.items) && unlinkedWebsiteActivity.items.length <= 100
+    && measuredCount(unlinkedWebsiteActivity.total) && unlinkedWebsiteActivity.total <= 50_000
+    && typeof unlinkedWebsiteActivity.truncated === 'boolean'
+    && unlinkedWebsiteActivity.total >= unlinkedWebsiteActivity.items.length
+    && unlinkedWebsiteActivity.truncated === (unlinkedWebsiteActivity.total > unlinkedWebsiteActivity.items.length)
+    && unlinkedWebsiteActivity.items.every(row => row && typeof row.campaignTag === 'string'
+      && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(row.campaignTag)
+      && ['unlinked', 'ambiguous'].includes(row.reason)
+      && ['page_views', 'cta_clicks', 'inquiry_starts', 'inquiry_submissions', 'sports_opening_clicks']
+        .every(key => measuredCount(row[key]) && row[key] <= 50_000));
+  const unlinkedWebsiteMarkup = validUnlinkedWebsiteActivity
+    ? unlinkedWebsiteActivity.items.length
+      ? `<details class="cs-campaign-unlinked" open><summary>Website tracking needs a campaign match · ${displayCount(unlinkedWebsiteActivity.total)} ${unlinkedWebsiteActivity.total === 1 ? 'tag' : 'tags'}</summary><p>These are aggregate first-party browser events from the last 30 days. Add the exact tag to one saved plan, or resolve a duplicate tag. PhantomForce does not auto-link them.</p><div>${unlinkedWebsiteActivity.items.map(row => `<article><code>${esc(row.campaignTag)}</code><b>${row.reason === 'ambiguous' ? 'Multiple saved plans use this tag' : 'No saved plan uses this tag'}</b><span>${displayCount(row.page_views)} views · ${displayCount(row.cta_clicks)} CTA clicks · ${displayCount(row.inquiry_starts)} form starts · ${displayCount(row.inquiry_submissions)} form submits${row.sports_opening_clicks ? ` · ${displayCount(row.sports_opening_clicks)} Sports link clicks` : ''}</span></article>`).join('')}</div>${unlinkedWebsiteActivity.truncated ? `<small>Showing the ${unlinkedWebsiteActivity.items.length} tags with the most activity.</small>` : ''}</details>`
+      : '<p class="cs-campaign-unlinked-empty">All observed website tracking tags match one saved campaign plan.</p>'
+    : website?.ok === true && website.tenant_id === TENANT_ID && website.measurement_state === 'uninitialized'
+      ? '<p class="cs-campaign-unlinked-empty">Website campaign matching is ready when the first tracked event arrives.</p>'
+      : '<p class="cs-campaign-unlinked-unavailable">Website campaign matching could not be verified.</p>';
   for (const submission of data.metricool?.submissions || []) {
     if (!submission.campaignId) continue;
     const tally = metricoolByCampaign.get(submission.campaignId) || { scheduled: 0, verified: 0, attention: 0, pending: 0, posts: [] };
@@ -1110,6 +1132,7 @@ function campaignMarkup(data) {
           </article>`;
         }).join("") || `<p class="cs-empty">Campaign engines are not available yet.</p>`}
       </div>
+      ${unlinkedWebsiteMarkup}
       <footer><span>Campaign updates are internal. Attribution shows real matched inquiries only.</span><b>Review stays in Approvals. Publishing requires a provider receipt.</b></footer>
     </section>`;
 }

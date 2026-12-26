@@ -449,6 +449,21 @@ assert.match(linkedCampaignMarkup, /rel="noopener noreferrer"/u);
 run(`studioState.data.website = { ok: true, tenant_id: 'client-chicagoshots', measurement_state: 'ready', page_views: 5, cta_clicks: 3, inquiry_starts: 2, inquiry_submissions: 1, campaign_activity: [{ campaignId: 'campaign-linked', page_views: 1, cta_clicks: 1, inquiry_starts: 1, inquiry_submissions: 1 }] };`);
 assert.match(run('campaignMarkup(studioState.data)'), /1 site view · 1 CTA click · 1 form started · 1 form submitted/u,
   'The saved campaign card shows exact-tag website engagement counts.');
+run(`studioState.data.website.unlinked_campaign_activity = { total: 2, truncated: false, items: [
+  { campaignTag: 'email-follow-up-1', reason: 'unlinked', page_views: 3, cta_clicks: 2, inquiry_starts: 1, inquiry_submissions: 0, sports_opening_clicks: 0 },
+  { campaignTag: 'duplicate-tag', reason: 'ambiguous', page_views: 1, cta_clicks: 0, inquiry_starts: 0, inquiry_submissions: 0, sports_opening_clicks: 0 },
+] };`);
+assert.match(run('campaignMarkup(studioState.data)'), /Website tracking needs a campaign match · 2 tags/u,
+  'Studio surfaces unmatched and ambiguous tracking tags separately from attributed campaign results.');
+assert.match(run('campaignMarkup(studioState.data)'), /<code>email-follow-up-1<\/code>[\s\S]*No saved plan uses this tag[\s\S]*3 views · 2 CTA clicks · 1 form start/u);
+assert.match(run('campaignMarkup(studioState.data)'), /<code>duplicate-tag<\/code>[\s\S]*Multiple saved plans use this tag/u);
+run('studioState.data.website.unlinked_campaign_activity = { total: 0, truncated: false, items: [] };');
+assert.match(run('campaignMarkup(studioState.data)'), /All observed website tracking tags match one saved campaign plan/u,
+  'Studio confirms when every observed tag has exactly one saved plan match.');
+run('studioState.data.website.unlinked_campaign_activity = null;');
+assert.match(run('campaignMarkup(studioState.data)'), /Website campaign matching could not be verified/u,
+  'Unavailable match diagnostics stay distinct from an empty unlinked-tag result.');
+run(`studioState.data.website.unlinked_campaign_activity = { total: 1, truncated: false, items: [{ campaignTag: 'email-follow-up-1', reason: 'unlinked', page_views: 3, cta_clicks: 2, inquiry_starts: 1, inquiry_submissions: 0, sports_opening_clicks: 0 }] };`);
 run("studioState.data.website.campaign_activity.push({ ...studioState.data.website.campaign_activity[0], page_views: 5 });");
 assert.match(run('campaignMarkup(studioState.data)'), /Website attribution ambiguous/u,
   'Duplicate campaign rows fail closed and are labeled ambiguous, not as zero activity.');

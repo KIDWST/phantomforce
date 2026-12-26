@@ -188,10 +188,24 @@ export async function websiteMetrics(file?: string, now = new Date(), savedCampa
     idsByCampaignTag.set(campaign.attributionTag, ids);
   }
   const campaignCounts = new Map<string, WebsiteCounts>();
+  const unlinkedCampaignCounts = new Map<string, {
+    reason: 'unlinked' | 'ambiguous';
+    counts: WebsiteCounts & { sports_opening_clicks: number };
+  }>();
   let lastEventAt: string | null = null;
   for (const { event, at } of source.observed) {
     if (at < cutoff) continue;
     if (lastEventAt === null || event.at > lastEventAt) lastEventAt = event.at;
+    const campaignIds = event.campaign ? idsByCampaignTag.get(event.campaign) : undefined;
+    if (event.campaign && savedCampaigns !== undefined && campaignIds?.length !== 1) {
+      const entry = unlinkedCampaignCounts.get(event.campaign) ?? {
+        reason: campaignIds && campaignIds.length > 1 ? 'ambiguous' as const : 'unlinked' as const,
+        counts: { ...websiteCounts(), sports_opening_clicks: 0 },
+      };
+      if (event.event === sportsOpeningClick) entry.counts.sports_opening_clicks++;
+      else entry.counts[event.event]++;
+      unlinkedCampaignCounts.set(event.campaign, entry);
+    }
     if (event.event === sportsOpeningClick) {
       sportsOpeningClicks++;
       continue;
@@ -205,7 +219,6 @@ export async function websiteMetrics(file?: string, now = new Date(), savedCampa
       brandBusinessObserved = true;
       brandBusiness[event.event]++;
     }
-    const campaignIds = event.campaign ? idsByCampaignTag.get(event.campaign) : undefined;
     if (campaignIds?.length === 1) {
       const campaignCountsForTag = campaignCounts.get(campaignIds[0]!) ?? websiteCounts();
       campaignCountsForTag[event.event]++;
@@ -244,12 +257,29 @@ export async function websiteMetrics(file?: string, now = new Date(), savedCampa
       inquiry_starts: totals.inquiry_start, inquiry_submissions: totals.inquiry_submit,
     })).sort((left, right) => left.campaignId.localeCompare(right.campaignId))
     : null;
+  const unlinkedCampaignRows = [...unlinkedCampaignCounts].map(([campaignTag, entry]) => ({
+    campaignTag,
+    reason: entry.reason,
+    page_views: entry.counts.page_view,
+    cta_clicks: entry.counts.cta_click,
+    inquiry_starts: entry.counts.inquiry_start,
+    inquiry_submissions: entry.counts.inquiry_submit,
+    sports_opening_clicks: entry.counts.sports_opening_clicks,
+  })).sort((left, right) => {
+    const leftTotal = left.page_views + left.cta_clicks + left.inquiry_starts + left.inquiry_submissions + left.sports_opening_clicks;
+    const rightTotal = right.page_views + right.cta_clicks + right.inquiry_starts + right.inquiry_submissions + right.sports_opening_clicks;
+    return rightTotal - leftTotal || left.campaignTag.localeCompare(right.campaignTag);
+  });
+  const unlinkedCampaignActivity = source.present && savedCampaigns !== undefined ? {
+    items: unlinkedCampaignRows.slice(0, 100), total: unlinkedCampaignRows.length, truncated: unlinkedCampaignRows.length > 100,
+  } : null;
   return {
     tenant_id: 'client-chicagoshots', period: 'Last 30 days', page_views: counts.page_view, visit_sessions: visits.size,
     cta_clicks: counts.cta_click, inquiry_starts: counts.inquiry_start, inquiry_submissions: counts.inquiry_submit,
     last_event_at: lastEventAt, sources: Object.fromEntries(sources),
     source_activity: sourceActivity,
     campaign_activity: campaignActivity,
+    unlinked_campaign_activity: unlinkedCampaignActivity,
     source: 'First-party browser events',
     limitations: 'Up to 50,000 events; browser-reported, not verified buyers, revenue, or cross-device unique people.',
     measurement_state: source.present ? 'ready' as const : 'uninitialized' as const,
